@@ -56,9 +56,17 @@
     BOOL _stopped;                             // a run stopped by itself; the app has to be opened again
 }
 
-// Bindings from host input to the guest's native methods: Documents/input.cfg (format in shell/input.hpp).
+// A file the user may put next to the map data: the one in Documents, else the one the app was built with (a build
+// that carries its own, docs/ios.md), else the Documents path, where it is then reported missing.
+- (NSString*)appFilePath:(NSString*)name {
+    NSString* own = [self.documentsPath stringByAppendingPathComponent:name];
+    if ([NSFileManager.defaultManager fileExistsAtPath:own]) return own;
+    NSString* built = [NSBundle.mainBundle pathForResource:name ofType:nil];
+    return built ?: own;
+}
+// Bindings from host input to the guest's native methods: input.cfg (format in shell/input.hpp).
 - (NSString*)inputBindingsPath {
-    return [self.documentsPath stringByAppendingPathComponent:@"input.cfg"];
+    return [self appFilePath:@"input.cfg"];
 }
 
 - (atlan::shell::PixelSize)touchSurface {
@@ -468,7 +476,7 @@
     app.http = atlan::apple_http_fetch();
     app.network_available = atlan::apple_network_available();
     // Optional byte signatures for run-time library functions the guest image does not export.
-    config.native_signatures = [self.documentsPath stringByAppendingPathComponent:@"native.sig"].UTF8String;
+    config.native_signatures = [self appFilePath:@"native.sig"].UTF8String;
     if (settings.profiler) {
         // The per-function profiler (launcher settings) writes its files to Documents/profile.
         NSString* profileFolder = [self.documentsPath stringByAppendingPathComponent:@"profile"];

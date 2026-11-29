@@ -31,7 +31,12 @@ Linux ARM64에서 CPU 코어를 실행한 결과는 iOS 기기 검증을 대체�
 
 CI는 `Release-iphoneos` 앱을 `Payload/`로 압축한 서명 없는 IPA(`atlan-runtime-ios-unsigned`)를 아티팩트로 올린다. 사이드로딩 도구(iloader 등)로 서명·설치한다.
 
-공개 빌드에는 앱 아이콘이 없다. 아이콘은 원본 앱 자산에서 나온 것이라 저장소 밖(`private/`)에 두고, 서명 전에 `tools/inject_app_icon.py IN.ipa ICON`으로 IPA에 넣는다. ICON은 크기별 PNG 폴더(파일 이름은 스크립트의 `ICON_FILES`)나 정사각 PNG 한 장(Pillow로 축소)이다. 아이콘은 에셋 카탈로그 없이 낱개 PNG와 Info.plist의 `CFBundleIcons`·`CFBundleIcons~ipad`로 들어간다.
+공개 빌드에는 앱 아이콘과 앱별 파일(`native.sig`, `input.cfg`)이 없다. 원본 앱에서 나온 것이라 저장소 밖(`private/`)에 둔다. 앱은 두 파일을 Documents에서 먼저 찾고, 없으면 앱 번들에 든 것을 쓴다. 그래서 개인용으로는 파일을 함께 넣은 IPA 하나를 만들 수 있다. 그런 IPA는 개인 사용 전용이고 공개 릴리스나 공개 아티팩트로 올리지 않는다.
+
+- 만들어진 IPA에 넣기(리눅스에서도 됨, 서명 전): `tools/inject_app_icon.py IN.ipa ICON --file private/native.sig --file private/input.cfg -o OUT.ipa`. ICON은 크기별 PNG 폴더나 정사각형 PNG 하나(Pillow 필요)이고, `-`를 주면 파일만 넣는다.
+- 빌드할 때 넣기(로컬 맥, 비공개 저장소의 CI): CMake에 `-DATLAN_IOS_APP_FILES=폴더`. 폴더의 `native.sig`, `input.cfg`와 아이콘 PNG 다섯 개(`inject_app_icon.py`의 `ICON_FILES` 이름, 다섯 개가 다 있을 때만)를 번들에 넣고 Info.plist에 아이콘 키를 더한다. 옵션이 없으면 지금의 공개 빌드와 같다.
+- 비공개 저장소로 옮기면 그 CI의 iOS 잡은 공개 `ci.yml`의 `ios-build`에 이 옵션(또는 위 스크립트 한 단계)만 더한 것이고, 파일은 저장소에 커밋해 두거나 secret에서 꺼낸다. 비공개 저장소의 macOS 러너는 사용량이 10배로 계산되므로 엔진 테스트 잡은 공개 저장소에 둔다.
+- 지도 데이터와 앱 패키지(`ATLAN` 폴더)는 어느 경우에도 IPA에 넣지 않는다.
 
 번들 ID는 `com.hanggok.atlan`, 홈 화면 이름은 "Atlan"이다(`platform/ios/CMakeLists.txt`). 2026-11-26 전 빌드는 `org.example.atlan-runtime`이었다. 번들 ID가 바뀌면 다른 앱으로 설치되므로 Documents가 새로 비어 있다. ATLAN 폴더와 `native.sig`, `input.cfg`를 새 앱의 Documents(파일 앱의 나의 iPhone › Atlan)에 다시 넣는다.
 

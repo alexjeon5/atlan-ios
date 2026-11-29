@@ -6,7 +6,10 @@ The public build ships no icon; the icon stays outside this repository and is ad
 to the CI-built IPA locally. The icon goes in as loose PNG files listed under
 CFBundleIcons / CFBundleIcons~ipad in the app's Info.plist (no asset catalog needed).
 
-usage: inject_app_icon.py IN.ipa ICON [-o OUT.ipa]
+usage: inject_app_icon.py IN.ipa ICON [--file FILE]... [-o OUT.ipa]
+
+--file adds a file to the app under its own name (native.sig, input.cfg: the app uses the
+ones it carries unless Documents has its own). ICON may be "-" to add files only.
 
 ICON is either a folder holding the PNGs named in ICON_FILES, or one square PNG
 (at least 180x180, 1024x1024 is best) that is scaled to every size; scaling needs
@@ -60,7 +63,7 @@ def primary_icon(bases):
     return {"CFBundlePrimaryIcon": {"CFBundleIconFiles": bases, "UIPrerenderedIcon": False}}
 
 
-def inject(ipa_in, ipa_out, icons):
+def inject(ipa_in, ipa_out, icons, files=()):
     with zipfile.ZipFile(ipa_in) as zin:
         names = zin.namelist()
         plists = [n for n in names if n.startswith("Payload/") and n.count("/") == 2 and n.endswith(".app/Info.plist")]
@@ -70,10 +73,16 @@ def inject(ipa_in, ipa_out, icons):
         raw = zin.read(plists[0])
         fmt = plistlib.FMT_BINARY if raw.startswith(b"bplist") else plistlib.FMT_XML
         info = plistlib.loads(raw)
-        info["CFBundleIcons"] = primary_icon(PHONE_BASES)
-        info["CFBundleIcons~ipad"] = primary_icon(PAD_BASES)
-        info.pop("CFBundleIconFiles", None)
-        info.pop("CFBundleIconFile", None)
+        if icons:
+            info["CFBundleIcons"] = primary_icon(PHONE_BASES)
+            info["CFBundleIcons~ipad"] = primary_icon(PAD_BASES)
+            info.pop("CFBundleIconFiles", None)
+            info.pop("CFBundleIconFile", None)
+        added = dict(icons)
+        for path in files:
+            with open(path, "rb") as f:
+                added[os.path.basename(path)] = f.read()
+        icons = added
         replaced = {app_dir + n for n in icons} | {plists[0]}
         with zipfile.ZipFile(ipa_out, "w", zipfile.ZIP_DEFLATED) as zout:
             for item in zin.infolist():
@@ -90,13 +99,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("ipa")
     parser.add_argument("icon")
+    parser.add_argument("--file", action="append", default=[], help="a file to add to the app; repeatable")
     parser.add_argument("-o", "--output")
     args = parser.parse_args()
     out = args.output or os.path.splitext(args.ipa)[0] + "-icon.ipa"
     if os.path.abspath(out) == os.path.abspath(args.ipa):
         sys.exit("output must differ from the input IPA")
-    app_dir = inject(args.ipa, out, load_icons(args.icon))
-    print(f"{out}: icon added to {app_dir}")
+    if args.icon == "-" and not args.file:
+        sys.exit("nothing to add")
+    icons = {} if args.icon == "-" else load_icons(args.icon)
+    app_dir = inject(args.ipa, out, icons, args.file)
+    added = (["icon"] if icons else []) + [os.path.basename(f) for f in args.file]
+    print(f"{out}: {', '.join(added)} added to {app_dir}")
 
 
 if __name__ == "__main__":
