@@ -11,6 +11,47 @@ std::uint32_t round_up(std::uint32_t size) {
     return size == 0 ? GuestHeap::alignment : (size + GuestHeap::alignment - 1) & ~(GuestHeap::alignment - 1);
 }
 }
+void GuestHeap::Blocks::insert(std::uint32_t address, std::uint32_t size) {
+    if ((count_ + 1) * 2 > cells_.size()) {  // at most half full
+        std::vector<Cell> old(cells_.size() * 2);
+        old.swap(cells_);
+        count_ = 0;
+        for (const Cell& cell : old)
+            if (cell.address != 0) insert(cell.address, cell.size);
+    }
+    std::size_t at = home(address);
+    while (cells_[at].address != 0) at = (at + 1) & (cells_.size() - 1);
+    cells_[at] = {address, size};
+    ++count_;
+}
+std::uint32_t GuestHeap::Blocks::find(std::uint32_t address) const noexcept {
+    if (address == 0) return 0;
+    for (std::size_t at = home(address);; at = (at + 1) & (cells_.size() - 1)) {
+        if (cells_[at].address == address) return cells_[at].size;
+        if (cells_[at].address == 0) return 0;
+    }
+}
+std::uint32_t GuestHeap::Blocks::erase(std::uint32_t address) noexcept {
+    if (address == 0) return 0;
+    const std::size_t mask = cells_.size() - 1;
+    std::size_t at = home(address);
+    while (cells_[at].address != address) {
+        if (cells_[at].address == 0) return 0;
+        at = (at + 1) & mask;
+    }
+    const std::uint32_t size = cells_[at].size;
+    // Close the gap: every cell after it, up to the next empty one, moves back if its home allows.
+    for (std::size_t next = (at + 1) & mask; cells_[next].address != 0; next = (next + 1) & mask) {
+        const std::size_t wanted = home(cells_[next].address);
+        if (((next - wanted) & mask) >= ((next - at) & mask)) {
+            cells_[at] = cells_[next];
+            at = next;
+        }
+    }
+    cells_[at] = {};
+    --count_;
+    return size;
+}
 GuestHeap::GuestHeap(std::uint32_t base, std::uint32_t limit) : base_(base), limit_(limit) {
     if (base % Memory::page_size || limit % chunk || std::uint64_t{base} + limit > (std::uint64_t{1} << 32))
         throw std::invalid_argument("invalid guest heap range");
@@ -23,7 +64,7 @@ std::uint32_t GuestHeap::allocate(Memory& memory, std::uint32_t request) {
         const auto address = it->first, remaining = it->second - size;
         free_.erase(it);
         if (remaining) free_.emplace(address + size, remaining);
-        used_.emplace(address, size);
+        used_.insert(address, size);
         live_ += size;
         return address;
     }
@@ -35,15 +76,13 @@ std::uint32_t GuestHeap::allocate(Memory& memory, std::uint32_t request) {
     }
     const auto address = base_ + top_;
     top_ += size;
-    used_.emplace(address, size);
+    used_.insert(address, size);
     live_ += size;
     return address;
 }
 bool GuestHeap::release(std::uint32_t address) {
-    const auto found = used_.find(address);
-    if (found == used_.end()) return false;
-    auto size = found->second;
-    used_.erase(found);
+    auto size = used_.erase(address);
+    if (size == 0) return false;
     live_ -= size;
     auto next = free_.lower_bound(address);
     if (next != free_.end() && address + size == next->first) {
@@ -61,12 +100,23 @@ bool GuestHeap::release(std::uint32_t address) {
     free_.emplace(address, size);
     return true;
 }
-std::uint32_t GuestHeap::block_size(std::uint32_t address) const noexcept {
-    const auto found = used_.find(address);
-    return found == used_.end() ? 0 : found->second;
-}
+std::uint32_t GuestHeap::block_size(std::uint32_t address) const noexcept { return used_.find(address); }
 
+namespace {
+// malloc and free from the block loop (ImportDispatcher::bind_inline): what the services below do. A free the
+// service would refuse is left to it.
+bool malloc_inline(CpuState& cpu, Memory& memory, void* heap) noexcept {
+    cpu.registers[0] = static_cast<GuestHeap*>(heap)->allocate(memory, static_cast<std::uint32_t>(cpu.registers[0]));
+    return true;
+}
+bool free_inline(CpuState& cpu, Memory&, void* heap) noexcept {
+    const auto address = static_cast<std::uint32_t>(cpu.registers[0]);
+    return address == 0 || static_cast<GuestHeap*>(heap)->release(address);
+}
+}
 void install_heap_services(ImportDispatcher& dispatcher, GuestHeap& heap) {
+    dispatcher.bind_inline("malloc", malloc_inline, &heap);
+    dispatcher.bind_inline("free", free_inline, &heap);
     // void* malloc(size_t)
     dispatcher.bind("malloc", [&heap](ImportCall& call) -> std::optional<std::string> {
         call.set_result(heap.allocate(call.runtime().memory, call.arg(0)));

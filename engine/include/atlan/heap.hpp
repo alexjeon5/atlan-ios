@@ -2,6 +2,7 @@
 #pragma once
 #include "atlan/imports.hpp"
 #include <map>
+#include <vector>
 
 namespace atlan {
 // Guest heap for malloc-family services. Block metadata lives in the host, never
@@ -22,7 +23,23 @@ private:
     std::uint32_t base_, limit_, mapped_{};
     std::uint32_t top_{};      // offset of the first never-used byte
     std::uint64_t live_{};
-    std::map<std::uint32_t, std::uint32_t> used_;  // address -> block size (rounded)
+    // Live blocks, address -> block size (rounded): an open-addressing table, since every malloc and free looks one
+    // up and a start-up makes close to a million of them. Address 0 marks an empty cell.
+    class Blocks {
+    public:
+        void insert(std::uint32_t address, std::uint32_t size);
+        [[nodiscard]] std::uint32_t find(std::uint32_t address) const noexcept;  // 0: not a live block
+        // Removes the block and returns its size; 0: not a live block.
+        std::uint32_t erase(std::uint32_t address) noexcept;
+    private:
+        struct Cell { std::uint32_t address{}, size{}; };
+        [[nodiscard]] std::size_t home(std::uint32_t address) const noexcept {
+            return (static_cast<std::size_t>(address >> 4) * 0x9e3779b1U >> 7) & (cells_.size() - 1);
+        }
+        std::vector<Cell> cells_ = std::vector<Cell>(1024);
+        std::size_t count_{};
+    };
+    Blocks used_;
     std::map<std::uint32_t, std::uint32_t> free_;  // address -> block size, coalesced
 };
 

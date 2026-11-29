@@ -65,7 +65,11 @@ bool ImportDispatcher::replace_function_inline(Runtime& runtime, std::uint32_t a
     return true;
 }
 void ImportDispatcher::bind_inline(const std::string& name, InlineRun inline_run) {
-    import_inlines_.insert_or_assign(name, inline_run);
+    import_inlines_.insert_or_assign(name, ImportInline{inline_run, nullptr, nullptr});
+    inline_traps();
+}
+void ImportDispatcher::bind_inline(const std::string& name, InlineRunWith inline_run, void* context) {
+    import_inlines_.insert_or_assign(name, ImportInline{nullptr, inline_run, context});
     inline_traps();
 }
 void ImportDispatcher::inline_traps() {
@@ -76,14 +80,18 @@ void ImportDispatcher::inline_traps() {
         Inline* entry = nullptr;
         for (const auto& existing : inlines_)
             if (existing->key == key) entry = existing.get();
-        if (entry != nullptr && entry->function.run == found->second) continue;
+        const ImportInline& bound = found->second;
+        if (entry != nullptr && entry->function.run == bound.run && entry->function.run_with == bound.run_with &&
+            entry->function.context == bound.context) continue;
         if (entry == nullptr) {
             inlines_.push_back(std::make_unique<Inline>());
             entry = inlines_.back().get();
             entry->key = key;
             entry->name = name;
         }
-        entry->function.run = found->second;
+        entry->function.run = bound.run;
+        entry->function.run_with = bound.run_with;
+        entry->function.context = bound.context;
         if (runner_) runner_->set_inline(entry->key, &entry->function);
     }
 }

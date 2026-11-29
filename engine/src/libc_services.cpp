@@ -42,6 +42,17 @@ bool strlen_inline(CpuState& cpu, Memory& memory) noexcept {
     }
     return false;
 }
+// strcpy: the terminator is found as strlen finds it, then the bytes move as memmove moves them (the service copies
+// through a buffer, so overlapping strings come out the same).
+bool strcpy_inline(CpuState& cpu, Memory& memory) noexcept {
+    const auto dest = reg(cpu, 0), src = reg(cpu, 1);
+    CpuState scan = cpu;
+    scan.registers[0] = src;
+    if (!strlen_inline(scan, memory)) return false;
+    const std::uint64_t count = std::uint64_t{reg(scan, 0)} + 1;
+    if (count > max_block || std::uint64_t{dest} + count > 0x100000000ULL) return false;
+    return memory.move(dest, src, count);  // r0 is already dest
+}
 }
 void install_libc_services(ImportDispatcher& dispatcher) {
     // POSIX drand48 family (only srand48/lrand48 are imported): X = (0x5DEECE66D * X + 0xB) mod 2^48,
@@ -83,6 +94,7 @@ void install_libc_services(ImportDispatcher& dispatcher) {
     });
     dispatcher.bind_inline("memset", memset_inline);
     dispatcher.bind_inline("strlen", strlen_inline);
+    dispatcher.bind_inline("strcpy", strcpy_inline);
     // char* strcpy(char* dest, const char* src): copies through the terminator.
     dispatcher.bind("strcpy", [](ImportCall& call) -> std::optional<std::string> {
         const auto dest = call.arg(0), src = call.arg(1);

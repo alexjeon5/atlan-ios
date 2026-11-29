@@ -125,6 +125,8 @@ public:
     // execution reaches one of the import's traps (attach, bind_trap), and the service gets the calls it declines.
     // It must do exactly what the service does for the calls it takes. Counted under `name` like the service's.
     void bind_inline(const std::string& name, InlineRun inline_run);
+    // The same for a service that works on an object: `inline_run` gets `context`, which must outlive the dispatcher.
+    void bind_inline(const std::string& name, InlineRunWith inline_run, void* context);
     [[nodiscard]] bool replaces(std::uint32_t address) const noexcept { return hooks_.count(address & ~1U) != 0; }
 
     // Scalar AAPCS32 call with import dispatch. `budget` bounds every instruction
@@ -196,7 +198,12 @@ private:
         InlineFunction function;
     };
     std::vector<std::unique_ptr<Inline>> inlines_;  // stable addresses: the block cache holds the InlineFunctions
-    std::unordered_map<std::string, InlineRun> import_inlines_;  // bind_inline(), by import name
+    struct ImportInline {
+        InlineRun run{};
+        InlineRunWith run_with{};
+        void* context{};
+    };
+    std::unordered_map<std::string, ImportInline> import_inlines_;  // bind_inline(), by import name
     // Adds an Inline for every trap of an import bound with bind_inline() that does not have one yet.
     void inline_traps();
     std::unordered_map<std::string, std::uint64_t> times_;  // nanoseconds per import while timing_

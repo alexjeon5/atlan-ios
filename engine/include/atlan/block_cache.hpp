@@ -24,9 +24,13 @@ namespace atlan {
 // `run` returns false, before it changes any state, to decline: the loop then reports the trap (the undefined
 // instruction, or the import's execute fault), and the dispatcher's service for the same function handles the call.
 using InlineRun = bool (*)(CpuState& cpu, Memory& memory) noexcept;
+// The same for a function that works on an object of the binder's (a heap): it gets the pointer it was bound with.
+using InlineRunWith = bool (*)(CpuState& cpu, Memory& memory, void* context) noexcept;
 struct InlineFunction {
     InlineRun run{};
     std::uint64_t calls{};  // calls `run` completed; the dispatcher folds them into its import counts
+    InlineRunWith run_with{};  // called instead of `run` when set, with `context`
+    void* context{};
 };
 
 class BlockRunner {

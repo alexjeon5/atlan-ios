@@ -69,7 +69,8 @@ FastStop fetch_fault(CpuState&, const FastOp* op, Memory&, std::int64_t credit) 
 template <unsigned Declined>
 FastStop inline_call(CpuState& cpu, const FastOp* op, Memory& memory, std::int64_t credit) {
     auto* function = reinterpret_cast<InlineFunction*>(static_cast<std::uintptr_t>(op->key));
-    if (!function->run(cpu, memory)) return a32::fast_stop(op, Declined, credit);
+    if (function->run_with != nullptr ? !function->run_with(cpu, memory, function->context) : !function->run(cpu, memory))
+        return a32::fast_stop(op, Declined, credit);
     ++function->calls;
     cpu.pc = a32::key_from_target(static_cast<std::uint32_t>(cpu.registers[14]));
     cpu.a32_itstate = 0;
