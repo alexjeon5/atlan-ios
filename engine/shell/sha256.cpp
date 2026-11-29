@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "shell/sha256.hpp"
+#if defined(__ARM_FEATURE_SHA2)
+#include <arm_neon.h>
+#endif
 
 namespace atlan::shell {
 namespace {
@@ -12,12 +15,33 @@ constexpr std::array<std::uint32_t, 64> k{
     0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
     0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
-constexpr std::uint32_t rotr(std::uint32_t x, unsigned n) noexcept { return (x >> n) | (x << (32 - n)); }
 }
 
 Sha256::Sha256() noexcept
     : state_{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19} {}
 
+#if defined(__ARM_FEATURE_SHA2)
+// The ARMv8 SHA-2 instructions (every arm64 Apple device has them): four rounds per step.
+void Sha256::block(const std::uint8_t* p) noexcept {
+    uint32x4_t abcd = vld1q_u32(state_.data()), efgh = vld1q_u32(state_.data() + 4);
+    const uint32x4_t abcd_in = abcd, efgh_in = efgh;
+    std::array<uint32x4_t, 4> w{vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p))), vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16))),
+                                vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 32))), vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 48)))};
+    for (unsigned step = 0; step < 16; ++step) {
+        const uint32x4_t added = vaddq_u32(w[step & 3], vld1q_u32(k.data() + 4 * step));
+        const uint32x4_t before = abcd;
+        abcd = vsha256hq_u32(abcd, efgh, added);
+        efgh = vsha256h2q_u32(efgh, before, added);
+        if (step < 12)  // the message schedule for the step four ahead
+            w[step & 3] = vsha256su1q_u32(vsha256su0q_u32(w[step & 3], w[(step + 1) & 3]), w[(step + 2) & 3], w[(step + 3) & 3]);
+    }
+    vst1q_u32(state_.data(), vaddq_u32(abcd, abcd_in));
+    vst1q_u32(state_.data() + 4, vaddq_u32(efgh, efgh_in));
+}
+#else
+namespace {
+constexpr std::uint32_t rotr(std::uint32_t x, unsigned n) noexcept { return (x >> n) | (x << (32 - n)); }
+}
 void Sha256::block(const std::uint8_t* p) noexcept {
     std::array<std::uint32_t, 64> w{};
     for (unsigned i = 0; i < 16; ++i)
@@ -36,6 +60,7 @@ void Sha256::block(const std::uint8_t* p) noexcept {
     state_[0] += a; state_[1] += b; state_[2] += c; state_[3] += d;
     state_[4] += e; state_[5] += f; state_[6] += g; state_[7] += h;
 }
+#endif
 
 void Sha256::update(std::span<const std::byte> data) noexcept {
     length_ += data.size();

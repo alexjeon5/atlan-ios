@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "adapters/atlan/app_package.hpp"
+#include "atlan/inflate.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -324,7 +325,16 @@ std::uint32_t crc32(std::span<const std::byte> data) {
     return crc ^ 0xffffffffu;
 }
 
-std::vector<std::byte> inflate_raw(std::span<const std::byte> input, std::size_t size) { return Inflater(input, size).run(); }
+std::vector<std::byte> inflate_raw(std::span<const std::byte> input, std::size_t size) {
+    // The runtime's decoder is several times faster. Whatever it does not turn into exactly `size` bytes goes to
+    // the decoder above, which says what is wrong with the stream.
+    std::vector<std::byte> bytes(size);
+    atlan::Inflater decoder(false);
+    const auto done = decoder.run({reinterpret_cast<const std::uint8_t*>(input.data()), input.size()},
+                                  {reinterpret_cast<std::uint8_t*>(bytes.data()), bytes.size()});
+    if (done.stop == atlan::Inflater::Stop::end && done.produced == size) return bytes;
+    return Inflater(input, size).run();
+}
 
 bool is_package(std::span<const std::byte> head, std::uint64_t file_size) {
     return starts_zip(head) || dat_payload(head, file_size).has_value();

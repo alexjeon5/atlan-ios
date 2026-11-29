@@ -2,9 +2,11 @@
 // DEFLATE decoder written from RFC 1950/1951.
 #include "atlan/inflate.hpp"
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 namespace atlan {
+static_assert(std::endian::native == std::endian::little, "the fast path reads the stream eight bytes at a time");
 std::uint32_t adler32(std::uint32_t adler, std::span<const std::uint8_t> data) noexcept {
     std::uint32_t a = adler & 0xffffU, b = adler >> 16;
     std::size_t at = 0;
@@ -35,6 +37,9 @@ namespace {
 constexpr unsigned fast_bits = 10;
 constexpr unsigned max_bits = 15;
 constexpr std::size_t window_size = 32768;
+// The fast path of the literal/length phase runs while this much input and output is left: a refill reads eight
+// bytes, one unit takes at most 48 bits, and a match (258 bytes at most) is copied eight bytes at a time.
+constexpr std::size_t fast_input = 16, fast_output = 258 + 16;
 
 // Canonical Huffman code. Codes of up to fast_bits bits resolve through `fast` (indexed by the next bits of
 // the stream, which hold the code bit-reversed); longer ones walk the canonical counts.
@@ -146,6 +151,18 @@ struct Inflater::State {
     std::size_t window_at{};
     std::array<std::uint8_t, window_size> window{};
 
+    // The last `n` bytes produced go into the window (all of it when n is larger).
+    void remember(const std::uint8_t* data, std::size_t n) noexcept {
+        if (n >= window_size) {
+            window_at = (window_at + (n - window_size)) & (window_size - 1);
+            data += n - window_size;
+            n = window_size;
+        }
+        const std::size_t first = std::min(n, window_size - window_at);
+        std::memcpy(window.data() + window_at, data, first);
+        std::memcpy(window.data(), data + first, n - first);
+        window_at = (window_at + n) & (window_size - 1);
+    }
     void clear(bool zlib_framing) noexcept {
         framed = zlib_framing;
         phase = framed ? Phase::zlib_header : Phase::block_header;
@@ -314,6 +331,79 @@ Inflater::Progress Inflater::run(std::span<const std::uint8_t> input, std::span<
             break;
         }
         case Phase::codes: {
+            if (input.size() - in >= fast_input && output.size() - out >= fast_output) {
+                // Whole units straight from the stream to the output: no per-unit commit (there is always input
+                // for a whole unit), matches copied out of the output itself, the window brought up to date once.
+                const std::size_t out_start = out, window_start = s.window_at;
+                const std::uint8_t* at = input.data() + in;
+                const std::uint8_t* const last_in = input.data() + input.size() - fast_input;
+                const std::size_t last_out = output.size() - fast_output;
+                std::uint8_t* const produced = output.data();
+                std::uint64_t value = s.bits.value;
+                unsigned count = s.bits.count;
+                const auto decode = [&](const Code& code, std::uint32_t& symbol) {
+                    if (const std::uint16_t entry = code.fast[value & ((1U << fast_bits) - 1)]; entry != 0) [[likely]] {
+                        symbol = entry >> 4;
+                        value >>= entry & 15U;
+                        count -= entry & 15U;
+                        return true;
+                    }
+                    Bits walk{value, count};  // a long code; 56 bits are at hand, so it cannot run short
+                    const bool found = walk.decode(code, symbol) > 0;
+                    value = walk.value;
+                    count = walk.count;
+                    return found;
+                };
+                while (at <= last_in && out <= last_out) {
+                    // At least 56 bits: the bytes that fit whole, counted; the bits above them come again next time.
+                    if (count < 56) {
+                        std::uint64_t ahead;
+                        std::memcpy(&ahead, at, 8);
+                        value |= ahead << count;
+                        at += (63 - count) >> 3;
+                        count |= 56;
+                    }
+                    std::uint32_t symbol = 0;
+                    if (!decode(s.literal_code, symbol)) { s.phase = Phase::bad; break; }
+                    if (symbol < 256) {
+                        produced[out++] = static_cast<std::uint8_t>(symbol);
+                        continue;
+                    }
+                    if (symbol == 256) { s.phase = Phase::block_header; break; }
+                    symbol -= 257;
+                    if (symbol >= 29) { s.phase = Phase::bad; break; }
+                    unsigned extra = length_extra[symbol];
+                    const std::uint32_t length = length_base[symbol] + static_cast<std::uint32_t>(value & ((1U << extra) - 1));
+                    value >>= extra;
+                    count -= extra;
+                    if (!decode(s.distance_code, symbol) || symbol >= 30) { s.phase = Phase::bad; break; }
+                    extra = distance_extra[symbol];
+                    const std::uint32_t distance = distance_base[symbol] + static_cast<std::uint32_t>(value & ((1U << extra) - 1));
+                    value >>= extra;
+                    count -= extra;
+                    if (distance > s.total + out) { s.phase = Phase::bad; break; }
+                    if (distance <= out) {
+                        const std::uint8_t* from = produced + out - distance;
+                        std::uint8_t* to = produced + out;
+                        if (distance >= 8) {
+                            for (std::uint32_t i = 0; i < length; i += 8) std::memcpy(to + i, from + i, 8);
+                        } else {
+                            for (std::uint32_t i = 0; i < length; ++i) to[i] = from[i];
+                        }
+                        out += length;
+                    } else {
+                        // It starts in what an earlier call produced: the window, as it stood at `out_start`.
+                        for (std::uint32_t i = 0; i < length; ++i, ++out)
+                            produced[out] = distance <= out ? produced[out - distance]
+                                                            : s.window[(window_start - (distance - out + out_start)) & (window_size - 1)];
+                    }
+                }
+                s.bits.count = count;
+                s.bits.value = count == 0 ? 0 : value & (~std::uint64_t{0} >> (64 - count));
+                in = static_cast<std::size_t>(at - input.data());
+                s.remember(produced + out_start, out - out_start);
+                break;
+            }
             std::uint32_t symbol = 0;
             int got = b.decode(s.literal_code, symbol);
             if (got == 0) { running = false; break; }
