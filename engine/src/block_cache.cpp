@@ -72,9 +72,17 @@ FastStop inline_call(CpuState& cpu, const FastOp* op, Memory& memory, std::int64
     if (function->run_with != nullptr ? !function->run_with(cpu, memory, function->context) : !function->run(cpu, memory))
         return a32::fast_stop(op, Declined, credit);
     ++function->calls;
-    cpu.pc = a32::key_from_target(static_cast<std::uint32_t>(cpu.registers[14]));
+    // Back to the caller, in its block when that was entered lately. The op's charge comes back: nothing retired.
+    const std::uint64_t key = a32::key_from_target(static_cast<std::uint32_t>(cpu.registers[14]));
+    credit += op->remaining;
+    const a32::FastRecent& seen = op->recent[a32::fast_recent_index(key, 0)];
+    if (seen.tag == a32::fast_tag(key, 0) && credit >= seen.entry->remaining) [[likely]] {
+        credit -= seen.entry->remaining;
+        UML_A32_FAST_GO(seen.entry);
+    }
+    cpu.pc = key;
     cpu.a32_itstate = 0;
-    return a32::fast_stop(op, fast_inline_return, credit + op->remaining);  // the op's charge back: nothing retired
+    return a32::fast_stop(op, fast_inline_return, credit);
 }
 // The last FastOp of every block: the PC is the instruction after the block's last. Once the block loop has stored
 // the block that starts there in `link`, execution goes on in it without returning to the loop.
@@ -99,12 +107,9 @@ FastStop terminator(CpuState& cpu, const FastOp* op, Memory& memory, std::int64_
     default: return Event::unsupported_instruction;
     }
 }
-// A block is found by its first PC key and the ITSTATE it was decoded in. A canonical key uses bits 63, 62 and
-// 0-32, so the ITSTATE fits above them, and ~0 is never such a tag.
+// A block is found by its first PC key and the ITSTATE it was decoded in (a32::fast_tag).
 constexpr std::uint64_t empty_tag = ~std::uint64_t{0};
-[[nodiscard]] constexpr std::uint64_t tag_of(std::uint64_t key, std::uint8_t itstate) noexcept {
-    return key | std::uint64_t{itstate} << 48;
-}
+[[nodiscard]] constexpr std::uint64_t tag_of(std::uint64_t key, std::uint8_t itstate) noexcept { return a32::fast_tag(key, itstate); }
 [[nodiscard]] constexpr std::size_t hash_of(std::uint64_t tag) noexcept {
     return static_cast<std::size_t>(((tag ^ (tag >> 13) ^ (tag >> 41)) * 0x9e3779b97f4a7c15ULL) >> 40);
 }
@@ -137,13 +142,13 @@ struct BlockRunner::Impl {
     };
     std::vector<Slot> slots;
     std::size_t blocks{};
-    // The blocks the loop entered last, by the low bits of the PC: small enough to stay in the first-level cache,
-    // where `slots` (megabytes, probed at random) is not. Transfers the handlers cannot link (returns, calls
-    // through a register) come back to the same few targets, so this answers nearly all of them.
-    static constexpr std::size_t recent_count = 4096;
-    std::unique_ptr<Slot[]> recent{std::make_unique<Slot[]>(recent_count)};
+    // The blocks the loop entered last (a32::FastRecent): small enough to stay in the first-level cache, where
+    // `slots` (megabytes, probed at random) is not. Transfers the handlers cannot link (returns, calls through a
+    // register) go to the same few targets; the handlers look here themselves, and so does the loop.
+    static constexpr std::size_t recent_count = a32::fast_recent_count;
+    std::unique_ptr<a32::FastRecent[]> recent{std::make_unique<a32::FastRecent[]>(recent_count)};
     [[nodiscard]] static constexpr std::size_t recent_index(std::uint64_t key, std::uint8_t itstate) noexcept {
-        return static_cast<std::size_t>((key >> 2) ^ itstate) & (recent_count - 1);
+        return a32::fast_recent_index(key, itstate);
     }
     std::size_t entries{};  // FastOps held by `chunks`
     std::uint64_t flushes{};  // every flush, whoever asked; lets the block loop see that its FastOps are gone
@@ -160,7 +165,7 @@ struct BlockRunner::Impl {
         entries = 0;
         blocks = 0;
         slots.assign(initial_slots, Slot{});
-        std::fill_n(recent.get(), recent_count, Slot{});
+        std::fill_n(recent.get(), recent_count, a32::FastRecent{});
         ++flushes;
     }
     [[nodiscard]] const FastOp* find(std::uint64_t tag) const noexcept {
@@ -303,6 +308,7 @@ struct BlockRunner::Impl {
         FastOp* const kept = chunks.back().get() + chunk_used;
         for (std::size_t i = 0; i < size; ++i) {
             ops[i].remaining = static_cast<std::uint8_t>(count - i);
+            ops[i].recent = recent.get();
             kept[i] = ops[i];
         }
         insert(tag, kept);
@@ -357,7 +363,7 @@ Result BlockRunner::execute(std::uint64_t budget) noexcept {
         const std::uint8_t it = cpu.a32_itstate;
         const FastOp* op = nullptr;
         const std::uint64_t tag = tag_of(key, it);
-        if (Impl::Slot& recent = d.recent[Impl::recent_index(key, it)]; recent.tag == tag) [[likely]] {
+        if (const a32::FastRecent& recent = d.recent[Impl::recent_index(key, it)]; recent.tag == tag) [[likely]] {
             op = recent.entry;  // only canonical keys are stored
             ++entries.count;
         } else if (a32::key_is_canonical(key)) {
@@ -403,6 +409,7 @@ Result BlockRunner::execute(std::uint64_t budget) noexcept {
             }
             scratch[count] = {};
             scratch[count].run = terminator;
+            scratch[count].recent = d.recent.get();
             scratch[count].self_key = op[count].self_key;
             scratch[count].self_it = op[count].self_it;
             op = scratch;

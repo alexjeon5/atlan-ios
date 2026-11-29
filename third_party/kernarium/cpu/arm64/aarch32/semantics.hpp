@@ -184,6 +184,8 @@ struct PreparedInstruction final {
  *                   fast path)
  *   fast_end        the terminator: the PC is the terminator's own
  *   fast_jump       the named instruction retired and wrote the PC and ITSTATE
+ *                   (a transfer to a PC only known now, whose block was not
+ *                   in `recent`)
  *   fast_jump_link  the same for a transfer whose target never changes; the
  *                   caller may store the target block's first FastOp in
  *                   `link`, and the handler then goes there itself
@@ -225,6 +227,28 @@ inline constexpr unsigned fast_continue = 8;
 inline constexpr std::uintptr_t fast_code_mask = 63;
 
 struct FastOp;
+/*
+ * The blocks the caller entered last, by the low bits of the PC: a table small
+ * enough to stay in the first-level cache. A handler that transfers control to
+ * a PC only known at run time (a return, a call through a register, a load to
+ * the PC) looks the target up here and goes on in its block; the caller fills
+ * the table and empties it when it drops its blocks. A block is named by its
+ * first PC key and the ITSTATE it was decoded in: a canonical key uses bits
+ * 63, 62 and 0-32, so the ITSTATE fits above them, and ~0 is never such a tag.
+ */
+struct FastRecent final {
+	std::uint64_t tag{~std::uint64_t{0}};
+	const FastOp *entry{};
+};
+inline constexpr std::size_t fast_recent_count = 4096;
+[[nodiscard]] constexpr std::uint64_t fast_tag(std::uint64_t key, std::uint8_t itstate) noexcept
+{
+	return key | std::uint64_t{itstate} << 48;
+}
+[[nodiscard]] constexpr std::size_t fast_recent_index(std::uint64_t key, std::uint8_t itstate) noexcept
+{
+	return static_cast<std::size_t>((key >> 2) ^ itstate) & (fast_recent_count - 1);
+}
 struct FastStop final {
 	std::uintptr_t at{};	/* the FastOp's address | the reason */
 	std::int64_t credit{};
@@ -246,6 +270,7 @@ struct alignas(64) FastOp final {
 	std::uint64_t self_key{};	/* the PC key of this instruction */
 	std::uint64_t key{};
 	const FastOp *link{};		/* see fast_jump_link */
+	const FastRecent *recent{};	/* the caller's table, fast_recent_count long */
 	std::uint32_t imm{};
 	std::uint32_t imm2{};
 	std::uint16_t cond_mask{};
@@ -281,14 +306,25 @@ static_assert(sizeof(FastOp) == 64);
 #endif
 /* The instruction retired and the next one follows. */
 #define UML_A32_FAST_NEXT UML_A32_FAST_GO(op + 1)
-/* The instruction retired and wrote the PC key `target_key`; ITSTATE becomes
- * the next instruction's. */
+/* The instruction retired and transfers to the PC key `target_key`, with the
+ * next instruction's ITSTATE: into the target's block when `recent` has it and
+ * the credit covers it, else back to the caller with both written. */
 #define UML_A32_FAST_JUMP(target_key) \
 	do { \
-		cpu.pc = (target_key); \
-		cpu.a32_itstate = op[1].self_it; \
+		const std::uint64_t fast_key = (target_key); \
+		const std::uint8_t fast_it = op[1].self_it; \
+		credit += op->remaining - 1; \
+		const ::uml::cpu::arm64::aarch32::FastRecent &fast_seen = \
+			op->recent[::uml::cpu::arm64::aarch32::fast_recent_index(fast_key, fast_it)]; \
+		if (fast_seen.tag == ::uml::cpu::arm64::aarch32::fast_tag(fast_key, fast_it) \
+			&& credit >= fast_seen.entry->remaining) [[likely]] { \
+			credit -= fast_seen.entry->remaining; \
+			UML_A32_FAST_GO(fast_seen.entry); \
+		} \
+		cpu.pc = fast_key; \
+		cpu.a32_itstate = fast_it; \
 		return ::uml::cpu::arm64::aarch32::fast_stop(op, \
-			::uml::cpu::arm64::aarch32::fast_jump, credit + op->remaining - 1); \
+			::uml::cpu::arm64::aarch32::fast_jump, credit); \
 	} while (false)
 /* The same for a target that is the same on every execution: through `link`
  * once the caller has stored it and while the credit covers the target block. */
@@ -307,8 +343,8 @@ static_assert(sizeof(FastOp) == 64);
 	} while (false)
 
 /* Fills `out` for the instruction at PC key `key` (all but `self_it`,
- * `remaining` and `link`, which are the caller's); false when the instruction
- * has no fast handler. */
+ * `remaining`, `link` and `recent`, which are the caller's); false when the
+ * instruction has no fast handler. */
 [[nodiscard]] bool prepare_fast(const Instruction &instruction, std::uint64_t key,
 	FastOp &out) noexcept;
 
