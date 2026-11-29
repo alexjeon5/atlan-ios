@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "adapters/atlan/charset_conversion.hpp"
+#include "adapters/atlan/draw_helpers.hpp"
+#include "adapters/atlan/hot_loops.hpp"
 #include "adapters/atlan/glyph_cache.hpp"
 #include "adapters/atlan/poi_lookup.hpp"
 #include "adapters/atlan/quad_geometry.hpp"
@@ -24,6 +26,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <span>
 #include <sys/stat.h>
@@ -397,6 +400,63 @@ void glyph_cache() {
     check(static_cast<bool>(factory(0xe3a02a01)), "a 4 KB pool is enlarged");
     check(!factory(0xe3a02601) && !factory(0xe3a02602), "a pool already as large is left alone");
 }
+// The box test and the pieces of the replaced loops, as the host computes them (the comparison with the guest's own
+// code runs at install; the loops are matched byte for byte by their signatures).
+void hot_paths() {
+    using namespace atlan::shell;
+    // Six planes x >= -1, x <= 1, y >= -1, y <= 1, z >= -1, z <= 1 as (a, b, c, d) with a*x + b*y + c*z + d >= 0 inside.
+    const std::array<float, 24> cube{1, 0, 0, 1, -1, 0, 0, 1, 0, 1, 0, 1, 0, -1, 0, 1, 0, 0, 1, 1, 0, 0, -1, 1};
+    check(draw::box_against_planes(cube, {-0.5F, -0.5F, -0.5F}, {0.5F, 0.5F, 0.5F}) == 1, "a box inside every plane");
+    check(draw::box_against_planes(cube, {0.5F, 0.5F, 0.5F}, {-0.5F, -0.5F, -0.5F}) == 1, "the corners in either order");
+    check(draw::box_against_planes(cube, {0.5F, -0.5F, -0.5F}, {2.0F, 0.5F, 0.5F}) == 2, "a box across a plane");
+    check(draw::box_against_planes(cube, {-1.0F, 0.0F, 0.0F}, {0.0F, 0.5F, 0.5F}) == 2, "a box touching a plane counts as across");
+    check(draw::box_against_planes(cube, {1.5F, -0.5F, -0.5F}, {2.0F, 0.5F, 0.5F}) == 0, "a box beyond a plane");
+    auto broken = cube;
+    broken[3] = std::numeric_limits<float>::quiet_NaN();
+    check(draw::box_against_planes(broken, {-0.5F, -0.5F, -0.5F}, {0.5F, 0.5F, 0.5F}) == 1, "a NaN plane rejects nothing");
+    const auto helpers = draw::draw_helper_sets();
+    check(helpers.size() == 2 && helpers[0].members.size() == 1 && helpers[0].members[0].inline_run != nullptr && helpers[0].verify &&
+          helpers[1].members.size() == 1 && helpers[1].members[0].inline_run != nullptr && helpers[1].verify,
+          "both helpers run inline and are verified");
+
+    using loops::Pixel;
+    const std::uint8_t rgba[]{10, 20, 30, 40}, key24[]{255, 0, 255}, plain24[]{255, 1, 255};
+    check(loops::read_pixel(rgba, 32) == Pixel{10, 20, 30, 40}, "32 bits: four bytes as they are");
+    check(loops::read_pixel(key24, 24) == Pixel{255, 0, 255, 0} && loops::read_pixel(plain24, 24) == Pixel{255, 1, 255, 255},
+          "24 bits: opaque but for the colour key");
+    const std::uint8_t key16[]{0x1f, 0xf8}, plain16[]{0xe0, 0x07}, white16[]{0xff, 0xff};  // 0xf81f, 0x07e0, 0xffff
+    check(loops::read_pixel(key16, 16) == Pixel{0xf8, 0, 0xf8, 0}, "16 bits: the colour key is transparent");
+    check(loops::read_pixel(plain16, 16) == Pixel{0, 0xfc, 0, 255} && loops::read_pixel(white16, 16) == Pixel{0xf8, 0xfc, 0xf8, 255},
+          "16 bits: 5-6-5 into the high bits");
+    check(!loops::read_pixel(rgba, 8) && !loops::read_pixel(rgba, 15), "other depths are the guest's");
+
+    const loops::PatternClasses classes{4, 3, 2, 1, 0xff};
+    const auto fine = [&](unsigned v) { return loops::pattern_class(static_cast<std::uint8_t>(v), false, classes); };
+    const auto coarse = [&](unsigned v) { return loops::pattern_class(static_cast<std::uint8_t>(v), true, classes); };
+    check(fine(0) == 0xff && fine(255) == 0xff && coarse(0) == 0xff && coarse(255) == 0xff, "0 and 255 have no class");
+    check(fine(1) == 4 && fine(9) == 4 && fine(10) == 3 && fine(19) == 3 && fine(20) == 2 && fine(29) == 2 && fine(30) == 1 && fine(254) == 1,
+          "the narrow bands");
+    check(coarse(1) == 4 && coarse(29) == 4 && coarse(30) == 3 && coarse(49) == 3 && coarse(50) == 2 && coarse(69) == 2 && coarse(70) == 1 &&
+          coarse(254) == 1, "the wide bands");
+
+    const auto sets = loops::hot_loop_sets();
+    check(sets.size() == 4, "four loops");
+    const auto accepts = [&](const char* member, std::uint32_t encoding) {
+        for (const auto& set : sets)
+            if (const auto it = set.instructions.find(member); it != set.instructions.end()) return static_cast<bool>(it->second(encoding));
+        return false;
+    };
+    // ldr r2, [sp, #0x24]; ldr r2, [r4, #0x24]; ldrb r2, [sp, #0x24]; ldrne r2, [sp, #0x24]; ldr r2, [sp, #0x24]!
+    check(accepts("pixel_row_loop", 0xe59d2024) && !accepts("pixel_row_loop", 0xe5942024) && !accepts("pixel_row_loop", 0xe5dd2024) &&
+          !accepts("pixel_row_loop", 0x159d2024) && !accepts("pixel_row_loop", 0xe5bd2024), "the row loop starts with a word load from the stack");
+    // ldr r3, [r4, #0xe8]; ldr r3, [sp, #0xe8]; ldr r3, [r4, r7]; ldr pc, [r4, #0xe8]
+    for (const char* member : {"pattern_scale_loop", "pattern_scale_loop_2"})
+        check(accepts(member, 0xe59430e8) && !accepts(member, 0xe59d30e8) && !accepts(member, 0xe7943007) && !accepts(member, 0xe594f0e8),
+              "a scaling loop starts with a word load from the object");
+    // ldr r1, [r4, r7]; ldr r1, [r4, r7, lsl #2]; ldr r1, [r4, #7]; ldr r1, [r4, -r7]
+    check(accepts("pattern_class_loop", 0xe7941007) && !accepts("pattern_class_loop", 0xe7941107) && !accepts("pattern_class_loop", 0xe5941007) &&
+          !accepts("pattern_class_loop", 0xe7141007), "the class loop starts with a word load by a register offset");
+}
 // The app's geometry as the host computes it (the comparison with the guest's own code runs at install).
 void quad_geometry() {
     using namespace atlan::shell::geometry;
@@ -547,6 +607,7 @@ int main() {
         quad_geometry();
         speed_readout();
         glyph_cache();
+        hot_paths();
         poi_lookups();
         text_conversion();
         home_button();

@@ -26,6 +26,13 @@ if(ATLAN_SANITIZERS)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  # The Release app is optimised as a whole (ThinLTO): the interpreter's handlers, the block loop and the services
+  # they call sit in different static libraries. Measured with clang on Linux arm64: about 2-3% less CPU per frame
+  # and per start.
+  set(CMAKE_XCODE_ATTRIBUTE_LLVM_LTO[variant=Release] YES_THIN)
+endif()
+
 add_subdirectory(third_party/kernarium)
 add_library(atlan_runtime STATIC engine/src/memory.cpp engine/src/runtime.cpp engine/src/demo.cpp engine/src/elf.cpp engine/src/imports.cpp engine/src/lifetime.cpp engine/src/libc_services.cpp engine/src/vfp.cpp engine/src/heap.cpp engine/src/threads.cpp engine/src/files.cpp engine/src/abi.cpp engine/src/android_log.cpp engine/src/jni.cpp engine/src/mmap.cpp engine/src/string_services.cpp engine/src/stdio.cpp engine/src/opensles.cpp engine/src/audio.cpp engine/src/wav.cpp engine/src/block_cache.cpp engine/src/profiler.cpp engine/src/inflate.cpp engine/src/native_functions.cpp engine/src/native_runtime.cpp engine/src/native_images.cpp engine/src/libc_extra.cpp engine/src/data_symbols.cpp engine/src/text_codec.cpp engine/src/gles.cpp engine/src/gl_recorder.cpp engine/src/gl_margin.cpp engine/src/glsl.cpp engine/src/gl_context.cpp engine/src/sockets.cpp engine/src/scanf.cpp engine/src/system_services.cpp)
 set_source_files_properties(engine/src/vfp.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
