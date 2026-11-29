@@ -136,6 +136,14 @@ struct BlockRunner::Impl {
     };
     std::vector<Slot> slots;
     std::size_t blocks{};
+    // The blocks the loop entered last, by the low bits of the PC: small enough to stay in the first-level cache,
+    // where `slots` (megabytes, probed at random) is not. Transfers the handlers cannot link (returns, calls
+    // through a register) come back to the same few targets, so this answers nearly all of them.
+    static constexpr std::size_t recent_count = 4096;
+    std::unique_ptr<Slot[]> recent{std::make_unique<Slot[]>(recent_count)};
+    [[nodiscard]] static constexpr std::size_t recent_index(std::uint64_t key, std::uint8_t itstate) noexcept {
+        return static_cast<std::size_t>((key >> 2) ^ itstate) & (recent_count - 1);
+    }
     std::size_t entries{};  // FastOps held by `chunks`
     std::uint64_t flushes{};  // every flush, whoever asked; lets the block loop see that its FastOps are gone
     std::uint64_t capacity_flushes{};
@@ -151,6 +159,7 @@ struct BlockRunner::Impl {
         entries = 0;
         blocks = 0;
         slots.assign(initial_slots, Slot{});
+        std::fill_n(recent.get(), recent_count, Slot{});
         ++flushes;
     }
     [[nodiscard]] const FastOp* find(std::uint64_t tag) const noexcept {
@@ -346,8 +355,12 @@ Result BlockRunner::execute(std::uint64_t budget) noexcept {
         const std::uint64_t key = cpu.pc;
         const std::uint8_t it = cpu.a32_itstate;
         const FastOp* op = nullptr;
-        if (a32::key_is_canonical(key)) {
-            op = d.find(tag_of(key, it));
+        const std::uint64_t tag = tag_of(key, it);
+        if (Impl::Slot& recent = d.recent[Impl::recent_index(key, it)]; recent.tag == tag) [[likely]] {
+            op = recent.entry;  // only canonical keys are stored
+            ++entries.count;
+        } else if (a32::key_is_canonical(key)) {
+            op = d.find(tag);
             if (op != nullptr) {
                 ++entries.count;
             } else {
@@ -361,6 +374,7 @@ Result BlockRunner::execute(std::uint64_t budget) noexcept {
                     stats_.capacity_flushes = d.capacity_flushes;
                 }
             }
+            if (op != nullptr) d.recent[Impl::recent_index(key, it)] = {tag, op};
         }
         if (op == nullptr) {
             ++stats_.slow_steps;
