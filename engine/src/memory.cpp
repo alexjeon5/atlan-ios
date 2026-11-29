@@ -2,6 +2,7 @@
 #include "atlan/memory.hpp"
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <stdexcept>
@@ -24,8 +25,8 @@ constexpr std::uint64_t system_block = 64 * 1024;
         if (block == MAP_FAILED) throw std::bad_alloc();
         return {static_cast<std::byte*>(block), [size](std::byte* p) { ::munmap(p, static_cast<std::size_t>(size)); }};
     }
-    void* block = std::aligned_alloc(Memory::page_size, static_cast<std::size_t>(size));  // `size` is whole pages
-    if (block == nullptr) throw std::bad_alloc();
+    void* block = nullptr;
+    if (::posix_memalign(&block, Memory::page_size, static_cast<std::size_t>(size)) != 0) throw std::bad_alloc();
     std::memset(block, 0, static_cast<std::size_t>(size));
     return {static_cast<std::byte*>(block), [](std::byte* p) { std::free(p); }};
 }

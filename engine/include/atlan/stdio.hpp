@@ -81,7 +81,21 @@ private:
     struct Dir { std::vector<std::pair<std::string, bool>> entries; std::size_t next{}; bool open{}; };  // (name, is_directory)
     std::vector<Dir> dirs_;  // slot -> directory stream; handle = 0xe5000000 + 4*(slot+1)
     std::vector<std::FILE*> files_;
-    struct Fd { int host{-1}; std::uint64_t offset{}; bool append{}; bool writable{}, readable{}; };
+    struct Fd {
+        int host{-1};
+        std::uint64_t offset{};
+        bool append{};
+        bool writable{}, readable{};
+        // Small reads of a descriptor opened for reading only are served from a block read ahead at `ahead_at`
+        // (parsers read a few bytes at a time: 53,000 reads while one app starts). The block holds as long as no
+        // guest call has written, truncated, renamed or removed a file since (`ahead_writes` == `writes_`).
+        // A block starts small and doubles while the reads run on from its end, so a seek or a write in between
+        // costs one small read.
+        std::vector<std::byte> ahead;
+        std::uint64_t ahead_at{}, ahead_writes{};
+        std::uint32_t ahead_asked{};  // the size the block was read with
+    };
+    std::uint64_t writes_{1};  // counts the guest calls that can change a file's bytes
     std::vector<Fd> fds_;  // guest descriptor = 3 + index; host descriptors are never exposed  // slot -> host stream; handle = base + 4*(slot+1)
 };
 }

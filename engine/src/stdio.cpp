@@ -15,6 +15,8 @@ constexpr std::uint32_t file_base = 0xe4000000;
 constexpr std::uint32_t guest_enoent = 2, guest_eacces = 13, guest_einval = 22, guest_emfile = 24;
 constexpr std::uint32_t dir_base = 0xe5000000, dirent_base = 0xe5100000, dirent_stride = 512;
 constexpr std::uint32_t max_io = 16U * 1024 * 1024;
+constexpr std::uint32_t read_ahead_first = 4 * 1024, read_ahead_most = 64 * 1024;  // the block behind small read()s
+constexpr std::uint32_t small_read = 2 * 1024;  // reads up to this size use the block
 std::string ascii_lower(std::string text) {
     for (auto& c : text) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
     return text;
@@ -211,6 +213,7 @@ void GuestStdio::install(ImportDispatcher& dispatcher) {
     };
     // int remove(const char* path): a file or an empty directory beneath the root.
     dispatcher.bind("remove", [this, set_errno, resolve](ImportCall& call) -> std::optional<std::string> {
+        ++writes_;
         std::string path;
         std::filesystem::path host;
         if (!read_guest_string(call.runtime().memory, call.arg(0), 1024, path) || path.empty())
@@ -229,6 +232,7 @@ void GuestStdio::install(ImportDispatcher& dispatcher) {
     });
     // int rename(const char* from, const char* to): both beneath the root; replaces an existing file.
     dispatcher.bind("rename", [this, set_errno, resolve](ImportCall& call) -> std::optional<std::string> {
+        ++writes_;
         std::string from, to;
         std::filesystem::path host_from, host_to;
         if (!read_guest_string(call.runtime().memory, call.arg(0), 1024, from) || from.empty() ||
@@ -283,7 +287,12 @@ void GuestStdio::install(ImportDispatcher& dispatcher) {
         if (trace_) trace_(path, "open flags=" + std::to_string(flags), fd >= 0);
         if (fd < 0) return fail(call, errno == ENOENT ? guest_enoent : errno == EEXIST ? 17 : errno == EISDIR ? 21 : guest_eacces, "open");
         if (fds_.size() <= slot) fds_.resize(slot + 1);
-        fds_[slot] = {fd, 0, (flags & 02000) != 0, access != 0, access != 1};
+        fds_[slot] = Fd{};
+        fds_[slot].host = fd;
+        fds_[slot].append = (flags & 02000) != 0;
+        fds_[slot].writable = access != 0;
+        fds_[slot].readable = access != 1;
+        if (access != 0 || (host_flags & (O_CREAT | O_TRUNC)) != 0) ++writes_;
         call.set_result(3 + static_cast<std::uint32_t>(slot));
         return std::nullopt;
     });
@@ -297,10 +306,32 @@ void GuestStdio::install(ImportDispatcher& dispatcher) {
         return std::nullopt;
     });
     // ssize_t read(int fd, void* buf, size_t count)
-    dispatcher.bind("read", [fd_slot, fail](ImportCall& call) -> std::optional<std::string> {
+    dispatcher.bind("read", [this, fd_slot, fail](ImportCall& call) -> std::optional<std::string> {
         auto* fd = fd_slot(call.arg(0));
         if (!fd || !fd->readable) return fail(call, 9, "read");
         if (call.arg(2) > max_io) return "read size exceeds service bound";
+        if (!fd->writable && call.arg(2) != 0 && call.arg(2) <= small_read) {
+            const std::uint32_t count = call.arg(2);
+            const std::uint64_t block_end = fd->ahead_at + fd->ahead.size();
+            if (fd->ahead_writes != writes_ || fd->offset < fd->ahead_at || fd->offset + count > block_end) {
+                // Not (all) in the block: read ahead from here. A block shorter than asked for ends with the file.
+                const bool runs_on = fd->ahead_writes == writes_ && fd->offset >= fd->ahead_at && fd->offset <= block_end &&
+                                     fd->ahead.size() == fd->ahead_asked && fd->ahead_asked != 0;
+                fd->ahead_asked = runs_on ? std::min(fd->ahead_asked * 2, read_ahead_most) : read_ahead_first;
+                fd->ahead.resize(fd->ahead_asked);
+                const auto n = ::pread(fd->host, fd->ahead.data(), fd->ahead_asked, static_cast<off_t>(fd->offset));
+                if (n < 0) { fd->ahead.clear(); fd->ahead_asked = 0; return fail(call, 5, "read"); }
+                fd->ahead.resize(static_cast<std::size_t>(n));
+                fd->ahead_at = fd->offset;
+                fd->ahead_writes = writes_;
+            }
+            const auto have = static_cast<std::uint32_t>(std::min<std::uint64_t>(count, fd->ahead_at + fd->ahead.size() - fd->offset));
+            if (!call.runtime().memory.write(call.arg(1), std::span<const std::byte>(fd->ahead.data() + (fd->offset - fd->ahead_at), have)))
+                return "read guest memory fault";
+            fd->offset += have;
+            call.set_result(have);
+            return std::nullopt;
+        }
         std::vector<std::byte> block(call.arg(2));
         const auto n = ::pread(fd->host, block.data(), block.size(), static_cast<off_t>(fd->offset));
         if (n < 0) return fail(call, 5, "read");
@@ -311,9 +342,10 @@ void GuestStdio::install(ImportDispatcher& dispatcher) {
         return std::nullopt;
     });
     // ssize_t write(int fd, const void* buf, size_t count)
-    dispatcher.bind("write", [fd_slot, fail](ImportCall& call) -> std::optional<std::string> {
+    dispatcher.bind("write", [this, fd_slot, fail](ImportCall& call) -> std::optional<std::string> {
         auto* fd = fd_slot(call.arg(0));
         if (!fd || !fd->writable) return fail(call, 9, "write");
+        ++writes_;
         if (call.arg(2) > max_io) return "write size exceeds service bound";
         std::vector<std::byte> block(call.arg(2));
         if (!call.runtime().memory.read(call.arg(1), block)) return "write guest memory fault";
@@ -339,7 +371,8 @@ void GuestStdio::install(ImportDispatcher& dispatcher) {
         return std::nullopt;
     });
     // int ftruncate(int fd, off_t length)
-    dispatcher.bind("ftruncate", [fd_slot, fail](ImportCall& call) -> std::optional<std::string> {
+    dispatcher.bind("ftruncate", [this, fd_slot, fail](ImportCall& call) -> std::optional<std::string> {
+        ++writes_;
         auto* fd = fd_slot(call.arg(0));
         if (!fd || !fd->writable) return fail(call, 9, "ftruncate");
         if (static_cast<std::int32_t>(call.arg(1)) < 0 || ::ftruncate(fd->host, static_cast<off_t>(call.arg(1))) != 0) return fail(call, guest_einval, "ftruncate");
@@ -480,6 +513,7 @@ void GuestStdio::install(ImportDispatcher& dispatcher) {
         const bool ok_mode = mode == "r" || mode == "rb" || mode == "r+" || mode == "rb+" || mode == "r+b" || mode == "w" ||
                              mode == "wb" || mode == "w+" || mode == "wb+" || mode == "a" || mode == "ab" || mode == "a+";
         if (!ok_mode) return "fopen mode '" + mode + "' is not supported";
+        if (mode != "r" && mode != "rb") ++writes_;
         // Resolve beneath the root: lexical normalisation, no parent escapes.
         std::filesystem::path relative;
         for (const auto& part : std::filesystem::path(alias(path)).relative_path()) {
@@ -510,6 +544,7 @@ void GuestStdio::install(ImportDispatcher& dispatcher) {
     });
     // int fclose(FILE*)
     dispatcher.bind("fclose", [this, stream](ImportCall& call) -> std::optional<std::string> {
+        ++writes_;  // a stream's buffered bytes reach the file here
         auto* file = stream(call.arg(0));
         if (!file) return "fclose argument is not an open FILE";
         const int result = std::fclose(file);
@@ -550,7 +585,8 @@ void GuestStdio::install(ImportDispatcher& dispatcher) {
         return std::nullopt;
     });
     // size_t fwrite(const void* buf, size_t size, size_t count, FILE*)
-    dispatcher.bind("fwrite", [stream](ImportCall& call) -> std::optional<std::string> {
+    dispatcher.bind("fwrite", [this, stream](ImportCall& call) -> std::optional<std::string> {
+        ++writes_;
         auto* file = stream(call.arg(3));
         if (!file) return "fwrite stream is not an open FILE";
         const std::uint64_t total = std::uint64_t{call.arg(1)} * call.arg(2);
@@ -595,7 +631,8 @@ void GuestStdio::install(ImportDispatcher& dispatcher) {
         call.set_result(std::ferror(file) ? 1 : 0);
         return std::nullopt;
     });
-    dispatcher.bind("fflush", [stream](ImportCall& call) -> std::optional<std::string> {
+    dispatcher.bind("fflush", [this, stream](ImportCall& call) -> std::optional<std::string> {
+        ++writes_;
         auto* file = stream(call.arg(0));
         if (!file) return "fflush stream is not an open FILE";
         call.set_result(std::fflush(file) == 0 ? 0 : 0xffffffffU);
