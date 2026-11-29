@@ -95,6 +95,7 @@ int main(int argc, char** argv) {
 #endif
     config.block_cache = std::getenv("ATLAN_NO_BLOCK_CACHE") == nullptr;
     config.perf_log = std::getenv("ATLAN_PERF") != nullptr;
+    config.perf_frames = config.perf_log && std::atoi(std::getenv("ATLAN_PERF")) >= 2;  // ATLAN_PERF=2: a line per interactive frame
     // ATLAN_NO_NATIVE=1: run every guest function interpreted; ATLAN_NATIVE_SKIP=a,b: only those sets;
     // ATLAN_NATIVE_SIGNATURES: byte signature file.
     config.native_functions = std::getenv("ATLAN_NO_NATIVE") == nullptr;
@@ -152,6 +153,21 @@ int main(int argc, char** argv) {
                 if (*list == ';') ++list;
             }
         }
+        // ATLAN_DRAGS="MS:X1,Y1,X2,Y2,DURATION_MS;...": a finger down at X1,Y1 at that time after the start, moved in a
+        // straight line (one move every 16 ms) to X2,Y2 and lifted after DURATION_MS, in guest pixels.
+        struct Drag { long ms; float x1, y1, x2, y2; long duration_ms; };
+        std::vector<Drag> drags;
+        if (const char* list = std::getenv("ATLAN_DRAGS")) {
+            Drag drag{};
+            int used = 0;
+            while (std::sscanf(list, "%ld:%f,%f,%f,%f,%ld%n", &drag.ms, &drag.x1, &drag.y1, &drag.x2, &drag.y2, &drag.duration_ms, &used) == 6) {
+                drags.push_back(drag);
+                list += used;
+                if (*list == ';') ++list;
+            }
+        }
+        std::size_t next_drag = 0;
+        long drag_sent_ms = -1;  // time of the last event of the drag in progress; -1: none in progress
         // ATLAN_DRIVE="LAT,LON,COURSE,KMH[,FROM_MS[,TO_MS]]": from FROM_MS after the start (default 0) until TO_MS (default:
         // the end), one location fix per second driving straight from LAT,LON at COURSE degrees and KMH, stamped with the
         // wall clock (needs ATLAN_INPUT_CFG). Stopping before the end looks like losing the signal (a tunnel).
@@ -182,6 +198,25 @@ int main(int argc, char** argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(hold_ms));
                 input.push(atlan::shell::TouchEvent{atlan::shell::TouchPhase::up, 0, tap.x, tap.y, static_cast<std::uint64_t>(elapsed + hold_ms)});
             }
+            if (next_drag < drags.size() && elapsed >= drags[next_drag].ms) {
+                const auto& drag = drags[next_drag];
+                const long into = std::min<long>(static_cast<long>(elapsed) - drag.ms, drag.duration_ms);
+                const float t = drag.duration_ms > 0 ? static_cast<float>(into) / static_cast<float>(drag.duration_ms) : 1.0F;
+                const float x = drag.x1 + (drag.x2 - drag.x1) * t, y = drag.y1 + (drag.y2 - drag.y1) * t;
+                const auto at = static_cast<std::uint64_t>(elapsed);
+                if (drag_sent_ms < 0) {
+                    input.push(atlan::shell::TouchEvent{atlan::shell::TouchPhase::down, 0, drag.x1, drag.y1, at});
+                    drag_sent_ms = static_cast<long>(elapsed);
+                } else if (into >= drag.duration_ms) {
+                    input.push(atlan::shell::TouchEvent{atlan::shell::TouchPhase::move, 0, drag.x2, drag.y2, at});
+                    input.push(atlan::shell::TouchEvent{atlan::shell::TouchPhase::up, 0, drag.x2, drag.y2, at});
+                    drag_sent_ms = -1;
+                    ++next_drag;
+                } else if (static_cast<long>(elapsed) - drag_sent_ms >= 16) {
+                    input.push(atlan::shell::TouchEvent{atlan::shell::TouchPhase::move, 0, x, y, at});
+                    drag_sent_ms = static_cast<long>(elapsed);
+                }
+            }
             // ATLAN_TAP_FILE=PATH: every complete "X,Y[,HOLD_MS]" line appended to PATH while the session runs is one more tap.
             if (tap_file) {
                 if (std::FILE* f = std::fopen(tap_file, "r")) {
@@ -200,7 +235,7 @@ int main(int argc, char** argv) {
                     std::fclose(f);
                 }
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            std::this_thread::sleep_for(std::chrono::milliseconds(drag_sent_ms >= 0 ? 4 : 20));
         }
         session.stop();
     }

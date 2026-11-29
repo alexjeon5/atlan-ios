@@ -13,12 +13,12 @@ namespace a32 = uml::cpu::arm64::aarch32;
 namespace {
 using Kind = Execution::Kind;
 
-Execution unsupported(const char* reason) { return {Kind::unsupported, 0, MemoryAccess::read, false, reason}; }
-Execution fault(std::uint32_t address, MemoryAccess access, bool alignment = false) {
+Execution unsupported(const char* reason) noexcept { return {Kind::unsupported, 0, MemoryAccess::read, false, reason}; }
+Execution fault(std::uint32_t address, MemoryAccess access, bool alignment = false) noexcept {
     return {Kind::fault, address, access, alignment, nullptr};
 }
 
-bool condition_holds(unsigned cond, std::uint32_t nzcv) {
+bool condition_holds(unsigned cond, std::uint32_t nzcv) noexcept {
     const bool n = nzcv >> 31 & 1, z = nzcv >> 30 & 1, c = nzcv >> 29 & 1, v = nzcv >> 28 & 1;
     bool result = false;
     switch (cond >> 1) {
@@ -34,17 +34,17 @@ bool condition_holds(unsigned cond, std::uint32_t nzcv) {
     return (cond & 1) && cond != 15 ? !result : result;
 }
 
-std::byte* bank(CpuState& cpu) { return reinterpret_cast<std::byte*>(cpu.vectors.data()); }
-std::uint32_t get_s(CpuState& cpu, unsigned n) { std::uint32_t v; std::memcpy(&v, bank(cpu) + 4 * n, 4); return v; }
-void set_s(CpuState& cpu, unsigned n, std::uint32_t v) { std::memcpy(bank(cpu) + 4 * n, &v, 4); }
-std::uint64_t get_d(CpuState& cpu, unsigned n) { std::uint64_t v; std::memcpy(&v, bank(cpu) + 8 * n, 8); return v; }
-void set_d(CpuState& cpu, unsigned n, std::uint64_t v) { std::memcpy(bank(cpu) + 8 * n, &v, 8); }
+std::byte* bank(CpuState& cpu) noexcept { return reinterpret_cast<std::byte*>(cpu.vectors.data()); }
+std::uint32_t get_s(CpuState& cpu, unsigned n) noexcept { std::uint32_t v; std::memcpy(&v, bank(cpu) + 4 * n, 4); return v; }
+void set_s(CpuState& cpu, unsigned n, std::uint32_t v) noexcept { std::memcpy(bank(cpu) + 4 * n, &v, 4); }
+std::uint64_t get_d(CpuState& cpu, unsigned n) noexcept { std::uint64_t v; std::memcpy(&v, bank(cpu) + 8 * n, 8); return v; }
+void set_d(CpuState& cpu, unsigned n, std::uint64_t v) noexcept { std::memcpy(bank(cpu) + 8 * n, &v, 8); }
 
-template <typename T> T get(CpuState& cpu, unsigned n) {
+template <typename T> T get(CpuState& cpu, unsigned n) noexcept {
     if constexpr (sizeof(T) == 4) return std::bit_cast<float>(get_s(cpu, n));
     else return std::bit_cast<double>(get_d(cpu, n));
 }
-template <typename T> void put(CpuState& cpu, unsigned n, T value) {
+template <typename T> void put(CpuState& cpu, unsigned n, T value) noexcept {
     if constexpr (sizeof(T) == 4) set_s(cpu, n, std::bit_cast<std::uint32_t>(value));
     else set_d(cpu, n, std::bit_cast<std::uint64_t>(value));
 }
@@ -54,7 +54,7 @@ template <typename T> void put(CpuState& cpu, unsigned n, T value) {
 constexpr std::uint32_t unsupported_fpscr_modes = 0x03F7'0000;
 constexpr std::uint32_t fpscr_ioc = 1;
 
-template <typename T> [[gnu::noinline]] Execution arithmetic(CpuState& cpu, std::uint32_t w, unsigned d, unsigned n, unsigned m) {
+template <typename T> [[gnu::noinline]] Execution arithmetic(CpuState& cpu, std::uint32_t w, unsigned d, unsigned n, unsigned m) noexcept {
     const bool p = w >> 23 & 1, s = w >> 6 & 1;
     const unsigned opc = w >> 20 & 3;
     const T dv = get<T>(cpu, d), nv = get<T>(cpu, n), mv = get<T>(cpu, m);
@@ -76,12 +76,12 @@ template <typename T> [[gnu::noinline]] Execution arithmetic(CpuState& cpu, std:
     return {Kind::retired};
 }
 
-template <typename T> bool is_signaling(T value) {
+template <typename T> bool is_signaling(T value) noexcept {
     if constexpr (sizeof(T) == 4) return std::isnan(value) && !(std::bit_cast<std::uint32_t>(value) & 0x00400000U);
     else return std::isnan(value) && !(std::bit_cast<std::uint64_t>(value) & 0x0008000000000000ULL);
 }
 
-template <typename T> Execution compare(CpuState& cpu, std::uint32_t w, unsigned d, unsigned m) {
+template <typename T> Execution compare(CpuState& cpu, std::uint32_t w, unsigned d, unsigned m) noexcept {
     const T a = get<T>(cpu, d);
     const T b = (w >> 16 & 15) == 5 ? T{0} : get<T>(cpu, m);
     std::uint32_t flags;
@@ -95,7 +95,7 @@ template <typename T> Execution compare(CpuState& cpu, std::uint32_t w, unsigned
     return {Kind::retired};
 }
 
-template <typename T> std::uint32_t to_int(T value, bool is_signed, bool round_zero) {
+template <typename T> std::uint32_t to_int(T value, bool is_signed, bool round_zero) noexcept {
     if (std::isnan(value)) return 0;
     const double v = round_zero ? std::trunc(static_cast<double>(value)) : std::nearbyint(static_cast<double>(value));
     if (is_signed) {
@@ -108,11 +108,11 @@ template <typename T> std::uint32_t to_int(T value, bool is_signed, bool round_z
     return static_cast<std::uint32_t>(v);
 }
 
-template <typename T> unsigned reg_of(unsigned high, unsigned low) {
+template <typename T> unsigned reg_of(unsigned high, unsigned low) noexcept {
     return sizeof(T) == 4 ? high << 1 | low : low << 4 | high;
 }
 
-template <typename T> Execution extension(CpuState& cpu, std::uint32_t w) {
+template <typename T> Execution extension(CpuState& cpu, std::uint32_t w) noexcept {
     const unsigned vd = w >> 12 & 15, dbit = w >> 22 & 1, vm = w & 15, mbit = w >> 5 & 1;
     const unsigned d = reg_of<T>(vd, dbit), m = reg_of<T>(vm, mbit);
     if (!(w >> 6 & 1)) {  // VMOV (immediate)
@@ -150,7 +150,7 @@ template <typename T> Execution extension(CpuState& cpu, std::uint32_t w) {
     }
 }
 
-Execution transfer(CpuState& cpu, Memory& memory, std::uint32_t w, std::uint32_t pc) {
+Execution transfer(CpuState& cpu, Memory& memory, std::uint32_t w, std::uint32_t pc) noexcept {
     const unsigned cp = w >> 8 & 15, rn = w >> 16 & 15, vd = w >> 12 & 15, dbit = w >> 22 & 1;
     const bool p = w >> 24 & 1, u = w >> 23 & 1, wb = w >> 21 & 1, load = w >> 20 & 1;
     const std::uint32_t imm = (w & 0xff) * 4;
@@ -193,118 +193,123 @@ Execution transfer(CpuState& cpu, Memory& memory, std::uint32_t w, std::uint32_t
 // ---- Pre-decoded handlers for the block cache (prepare_fast) ----
 // Each mirrors one path of execute_a32() above with the fields of the word resolved when the block is built.
 // A handler that cannot finish without an event returns fast_fallback before changing any state.
+// Each ends by passing control to the next instruction's handler (UML_A32_FAST_NEXT, see FastOp).
 using a32::FastOp;
+using a32::FastStop;
 using a32::fast_fallback;
-using a32::fast_next;
 
-inline bool passes(const CpuState& cpu, const FastOp& op) { return (op.cond_mask >> (cpu.nzcv >> 28) & 1U) != 0U; }
-// execute_a32() moves the PC and leaves ITSTATE alone.
-inline unsigned next(CpuState&, const FastOp&) { return fast_next; }  // the block runner writes back the PC
-inline bool modes_unsupported(const CpuState& cpu) { return (cpu.fpscr & unsupported_fpscr_modes) != 0; }
+inline bool passes(const CpuState& cpu, const FastOp* op) noexcept { return (op->cond_mask >> (cpu.nzcv >> 28) & 1U) != 0U; }
+inline bool modes_unsupported(const CpuState& cpu) noexcept { return (cpu.fpscr & unsupported_fpscr_modes) != 0; }
 
 // arithmetic<T>() itself, kept out of line: a NaN operand's payload reaches the result by operand order, which
 // a second copy of the expressions could compile differently. `imm` is the word.
-template <typename T> unsigned fast_arithmetic(CpuState& cpu, const FastOp& op, Memory&) noexcept {
-    if (!passes(cpu, op)) return next(cpu, op);
-    if (modes_unsupported(cpu)) return fast_fallback;
-    (void)arithmetic<T>(cpu, op.imm, op.d, op.n, op.m);
-    return next(cpu, op);
+template <typename T> FastStop fast_arithmetic(CpuState& cpu, const FastOp* op, [[maybe_unused]] Memory& memory, std::int64_t credit) {
+    if (!passes(cpu, op)) UML_A32_FAST_NEXT;
+    if (modes_unsupported(cpu)) return a32::fast_stop(op, fast_fallback, credit);
+    (void)arithmetic<T>(cpu, op->imm, op->d, op->n, op->m);
+    UML_A32_FAST_NEXT;
 }
 // VMOV (register), VABS, VNEG, VSQRT.
-template <typename T, int Which> unsigned fast_unary(CpuState& cpu, const FastOp& op, Memory&) noexcept {
-    if (!passes(cpu, op)) return next(cpu, op);
-    if (modes_unsupported(cpu)) return fast_fallback;
-    const T value = get<T>(cpu, op.m);
-    put<T>(cpu, op.d, Which == 0 ? value : Which == 1 ? std::fabs(value) : Which == 2 ? -value : std::sqrt(value));
-    return next(cpu, op);
+template <typename T, int Which> FastStop fast_unary(CpuState& cpu, const FastOp* op, [[maybe_unused]] Memory& memory, std::int64_t credit) {
+    if (!passes(cpu, op)) UML_A32_FAST_NEXT;
+    if (modes_unsupported(cpu)) return a32::fast_stop(op, fast_fallback, credit);
+    const T value = get<T>(cpu, op->m);
+    put<T>(cpu, op->d, Which == 0 ? value : Which == 1 ? std::fabs(value) : Which == 2 ? -value : std::sqrt(value));
+    UML_A32_FAST_NEXT;
 }
 // VMOV (immediate): the expanded constant is in `key`.
-template <typename T> unsigned fast_constant(CpuState& cpu, const FastOp& op, Memory&) noexcept {
-    if (!passes(cpu, op)) return next(cpu, op);
-    if (modes_unsupported(cpu)) return fast_fallback;
-    if constexpr (sizeof(T) == 4) set_s(cpu, op.d, static_cast<std::uint32_t>(op.key));
-    else set_d(cpu, op.d, op.key);
-    return next(cpu, op);
+template <typename T> FastStop fast_constant(CpuState& cpu, const FastOp* op, [[maybe_unused]] Memory& memory, std::int64_t credit) {
+    if (!passes(cpu, op)) UML_A32_FAST_NEXT;
+    if (modes_unsupported(cpu)) return a32::fast_stop(op, fast_fallback, credit);
+    if constexpr (sizeof(T) == 4) set_s(cpu, op->d, static_cast<std::uint32_t>(op->key));
+    else set_d(cpu, op->d, op->key);
+    UML_A32_FAST_NEXT;
 }
 // VCMP and VCMPE, with a register or with zero: compare<T>() reads those two choices from the word in `imm`.
-template <typename T> unsigned fast_compare(CpuState& cpu, const FastOp& op, Memory&) noexcept {
-    if (!passes(cpu, op)) return next(cpu, op);
-    if (modes_unsupported(cpu)) return fast_fallback;
-    (void)compare<T>(cpu, op.imm, op.d, op.m);
-    return next(cpu, op);
+template <typename T> FastStop fast_compare(CpuState& cpu, const FastOp* op, [[maybe_unused]] Memory& memory, std::int64_t credit) {
+    if (!passes(cpu, op)) UML_A32_FAST_NEXT;
+    if (modes_unsupported(cpu)) return a32::fast_stop(op, fast_fallback, credit);
+    (void)compare<T>(cpu, op->imm, op->d, op->m);
+    UML_A32_FAST_NEXT;
 }
-template <typename T, bool Signed> unsigned fast_from_integer(CpuState& cpu, const FastOp& op, Memory&) noexcept {
-    if (!passes(cpu, op)) return next(cpu, op);
-    if (modes_unsupported(cpu)) return fast_fallback;
-    const std::uint32_t raw = get_s(cpu, op.m);
-    put<T>(cpu, op.d, Signed ? static_cast<T>(static_cast<std::int32_t>(raw)) : static_cast<T>(raw));
-    return next(cpu, op);
+template <typename T, bool Signed> FastStop fast_from_integer(CpuState& cpu, const FastOp* op, [[maybe_unused]] Memory& memory, std::int64_t credit) {
+    if (!passes(cpu, op)) UML_A32_FAST_NEXT;
+    if (modes_unsupported(cpu)) return a32::fast_stop(op, fast_fallback, credit);
+    const std::uint32_t raw = get_s(cpu, op->m);
+    put<T>(cpu, op->d, Signed ? static_cast<T>(static_cast<std::int32_t>(raw)) : static_cast<T>(raw));
+    UML_A32_FAST_NEXT;
 }
-template <typename T, bool Signed, bool RoundZero> unsigned fast_to_integer(CpuState& cpu, const FastOp& op, Memory&) noexcept {
-    if (!passes(cpu, op)) return next(cpu, op);
-    if (modes_unsupported(cpu)) return fast_fallback;
-    set_s(cpu, op.d, to_int<T>(get<T>(cpu, op.m), Signed, RoundZero));
-    return next(cpu, op);
+template <typename T, bool Signed, bool RoundZero> FastStop fast_to_integer(CpuState& cpu, const FastOp* op, [[maybe_unused]] Memory& memory, std::int64_t credit) {
+    if (!passes(cpu, op)) UML_A32_FAST_NEXT;
+    if (modes_unsupported(cpu)) return a32::fast_stop(op, fast_fallback, credit);
+    set_s(cpu, op->d, to_int<T>(get<T>(cpu, op->m), Signed, RoundZero));
+    UML_A32_FAST_NEXT;
 }
 // VCVT between single and double precision.
-template <bool FromDouble> unsigned fast_convert(CpuState& cpu, const FastOp& op, Memory&) noexcept {
-    if (!passes(cpu, op)) return next(cpu, op);
-    if (modes_unsupported(cpu)) return fast_fallback;
-    if (FromDouble) set_s(cpu, op.d, std::bit_cast<std::uint32_t>(static_cast<float>(get<double>(cpu, op.m))));
-    else set_d(cpu, op.d, std::bit_cast<std::uint64_t>(static_cast<double>(get<float>(cpu, op.m))));
-    return next(cpu, op);
+template <bool FromDouble> FastStop fast_convert(CpuState& cpu, const FastOp* op, [[maybe_unused]] Memory& memory, std::int64_t credit) {
+    if (!passes(cpu, op)) UML_A32_FAST_NEXT;
+    if (modes_unsupported(cpu)) return a32::fast_stop(op, fast_fallback, credit);
+    if (FromDouble) set_s(cpu, op->d, std::bit_cast<std::uint32_t>(static_cast<float>(get<double>(cpu, op->m))));
+    else set_d(cpu, op->d, std::bit_cast<std::uint64_t>(static_cast<double>(get<float>(cpu, op->m))));
+    UML_A32_FAST_NEXT;
 }
 // Core register transfers: `d` is the core register (rt), `n` the second core register, `m` the S or D register.
-template <bool ToCore> unsigned fast_move_single(CpuState& cpu, const FastOp& op, Memory&) noexcept {
+template <bool ToCore> FastStop fast_move_single(CpuState& cpu, const FastOp* op, [[maybe_unused]] Memory& memory, std::int64_t credit) {
     if (passes(cpu, op)) {
-        if (ToCore) cpu.registers[op.d] = get_s(cpu, op.m);
-        else set_s(cpu, op.m, static_cast<std::uint32_t>(cpu.registers[op.d]));
+        if (ToCore) cpu.registers[op->d] = get_s(cpu, op->m);
+        else set_s(cpu, op->m, static_cast<std::uint32_t>(cpu.registers[op->d]));
     }
-    return next(cpu, op);
+    UML_A32_FAST_NEXT;
 }
 // VMRS (0: to APSR_nzcv, 1: to a core register) and VMSR (2).
-template <int Which> unsigned fast_status(CpuState& cpu, const FastOp& op, Memory&) noexcept {
+template <int Which> FastStop fast_status(CpuState& cpu, const FastOp* op, [[maybe_unused]] Memory& memory, std::int64_t credit) {
     if (passes(cpu, op)) {
         if (Which == 0) cpu.nzcv = (cpu.nzcv & 0x0fffffffU) | (cpu.fpscr & 0xf0000000U);
-        else if (Which == 1) cpu.registers[op.d] = cpu.fpscr;
-        else cpu.fpscr = static_cast<std::uint32_t>(cpu.registers[op.d]);
+        else if (Which == 1) cpu.registers[op->d] = cpu.fpscr;
+        else cpu.fpscr = static_cast<std::uint32_t>(cpu.registers[op->d]);
     }
-    return next(cpu, op);
+    UML_A32_FAST_NEXT;
 }
-template <bool Double, bool ToCore> unsigned fast_move_pair(CpuState& cpu, const FastOp& op, Memory&) noexcept {
+template <bool Double, bool ToCore> FastStop fast_move_pair(CpuState& cpu, const FastOp* op, [[maybe_unused]] Memory& memory, std::int64_t credit) {
     if (passes(cpu, op)) {
         if (Double) {
-            if (ToCore) { cpu.registers[op.d] = get_d(cpu, op.m) & 0xffffffffU; cpu.registers[op.n] = get_d(cpu, op.m) >> 32; }
-            else set_d(cpu, op.m, (cpu.registers[op.n] & 0xffffffffULL) << 32 | (cpu.registers[op.d] & 0xffffffffULL));
+            if (ToCore) { cpu.registers[op->d] = get_d(cpu, op->m) & 0xffffffffU; cpu.registers[op->n] = get_d(cpu, op->m) >> 32; }
+            else set_d(cpu, op->m, (cpu.registers[op->n] & 0xffffffffULL) << 32 | (cpu.registers[op->d] & 0xffffffffULL));
         } else if (ToCore) {
-            cpu.registers[op.d] = get_s(cpu, op.m);
-            cpu.registers[op.n] = get_s(cpu, op.m + 1U);
+            cpu.registers[op->d] = get_s(cpu, op->m);
+            cpu.registers[op->n] = get_s(cpu, op->m + 1U);
         } else {
-            set_s(cpu, op.m, static_cast<std::uint32_t>(cpu.registers[op.d]));
-            set_s(cpu, op.m + 1U, static_cast<std::uint32_t>(cpu.registers[op.n]));
+            set_s(cpu, op->m, static_cast<std::uint32_t>(cpu.registers[op->d]));
+            set_s(cpu, op->m + 1U, static_cast<std::uint32_t>(cpu.registers[op->n]));
         }
     }
-    return next(cpu, op);
+    UML_A32_FAST_NEXT;
 }
 // transfer(): `m` is the first S or D register, `shift_n` the register count, `imm` the offset of the first
 // byte from the base (`imm2` when BaseConstant), `key` the change of the base when `wback`. Only when the whole
 // block is word aligned, inside one page and translates; anything else is left to execute_a32().
-template <unsigned Unit, bool Load, bool BaseConstant> unsigned fast_transfer(CpuState& cpu, const FastOp& op, Memory& memory) noexcept {
-    if (!passes(cpu, op)) return next(cpu, op);
-    const std::uint32_t base = BaseConstant ? op.imm2 : static_cast<std::uint32_t>(cpu.registers[op.n]);
-    const std::uint32_t address = base + op.imm;
-    const std::uint32_t bytes = Unit * op.shift_n;
-    if ((address & 3U) != 0 || (address & (Memory::page_size - 1U)) > Memory::page_size - bytes) return fast_fallback;
-    std::byte* host = memory.translate(address, Load ? MemoryAccess::read : MemoryAccess::write);
-    if (host == nullptr) return fast_fallback;
-    if (!BaseConstant && op.wback) cpu.registers[op.n] = base + static_cast<std::uint32_t>(op.key);
-    std::byte* slot = bank(cpu) + op.m * Unit;
+template <unsigned Unit, bool Load, bool BaseConstant, bool One>
+FastStop fast_transfer(CpuState& cpu, const FastOp* op, Memory& memory, std::int64_t credit) {
+    if (!passes(cpu, op)) UML_A32_FAST_NEXT;
+    const std::uint32_t base = BaseConstant ? op->imm2 : static_cast<std::uint32_t>(cpu.registers[op->n]);
+    const std::uint32_t address = base + op->imm;
+    const std::uint32_t bytes = One ? Unit : Unit * op->shift_n;  // One: VLDR and VSTR, a size the compiler knows
+    if ((address & 3U) != 0 || (address & (Memory::page_size - 1U)) > Memory::page_size - bytes) return a32::fast_stop(op, fast_fallback, credit);
+    const std::uintptr_t bias = Load ? memory.read_bias(address) : memory.write_bias(address);
+    if (bias == 0) return a32::fast_stop(op, fast_fallback, credit);
+    std::byte* const host = reinterpret_cast<std::byte*>(bias + address);
+    if (!One && !BaseConstant && op->wback) cpu.registers[op->n] = base + static_cast<std::uint32_t>(op->key);
+    std::byte* slot = bank(cpu) + op->m * Unit;
     if (Load) std::memcpy(slot, host, bytes);
     else std::memcpy(host, slot, bytes);
-    return next(cpu, op);
+    UML_A32_FAST_NEXT;
 }
-template <bool Load, bool BaseConstant> FastOp::Run fast_transfer_for(bool dbl) {
-    return dbl ? static_cast<FastOp::Run>(fast_transfer<8, Load, BaseConstant>) : static_cast<FastOp::Run>(fast_transfer<4, Load, BaseConstant>);
+template <bool Load, bool BaseConstant, bool One> FastOp::Run fast_transfer_as(bool dbl) {
+    return dbl ? static_cast<FastOp::Run>(fast_transfer<8, Load, BaseConstant, One>) : static_cast<FastOp::Run>(fast_transfer<4, Load, BaseConstant, One>);
+}
+// `one`: a single register and no writeback (VLDR, VSTR).
+template <bool Load, bool BaseConstant> FastOp::Run fast_transfer_for(bool dbl, bool one) {
+    return one ? fast_transfer_as<Load, BaseConstant, true>(dbl) : fast_transfer_as<Load, BaseConstant, false>(dbl);
 }
 constexpr std::uint16_t fast_condition_mask(unsigned cond) {
     std::uint16_t mask = 0;
@@ -400,7 +405,7 @@ bool prepare_fast(std::uint32_t w, std::uint32_t pc, a32::FastOp& out) noexcept 
     if (w >> 28 == 15 || (cp != 10 && cp != 11) || cls < 12 || cls > 14) return false;
     const bool dbl = cp == 11;
     FastOp op{};
-    op.next_key = a32::a32_key(pc + 4);
+    op.self_key = a32::a32_key(pc);
     op.cond_mask = fast_condition_mask(w >> 28);
     op.imm = w;
     const unsigned vd = w >> 12 & 15, dbit = w >> 22 & 1, vn = w >> 16 & 15, nbit = w >> 7 & 1, vm = w & 15, mbit = w >> 5 & 1;
@@ -502,8 +507,9 @@ bool prepare_fast(std::uint32_t w, std::uint32_t pc, a32::FastOp& out) noexcept 
         op.shift_n = static_cast<std::uint8_t>(count);
         op.n = static_cast<std::uint8_t>(rn);
         op.imm2 = (pc + 8) & ~3U;
-        if (rn == 15) op.run = load ? fast_transfer_for<true, true>(dbl) : fast_transfer_for<false, true>(dbl);
-        else op.run = load ? fast_transfer_for<true, false>(dbl) : fast_transfer_for<false, false>(dbl);
+        const bool one = p && !wb;
+        if (rn == 15) op.run = load ? fast_transfer_for<true, true>(dbl, one) : fast_transfer_for<false, true>(dbl, one);
+        else op.run = load ? fast_transfer_for<true, false>(dbl, one) : fast_transfer_for<false, false>(dbl, one);
     }
     if (op.run == nullptr) return false;
     out = op;

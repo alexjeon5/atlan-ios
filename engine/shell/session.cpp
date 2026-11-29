@@ -6,6 +6,7 @@
 #include <iterator>
 #include <bit>
 #include <chrono>
+#include <time.h>
 #include <algorithm>
 #include "atlan/gles.hpp"
 #include "atlan/elf.hpp"
@@ -148,6 +149,7 @@ void GuestSession::join() noexcept {
 }
 
 void GuestSession::run() {
+    const auto session_start = std::chrono::steady_clock::now();  // `perf frame` lines count from here
     auto fail = [this](const std::string& why) { log_(why); state_.store(SessionState::failed); };
     AppAdapter bare_adapter;  // no app: a bare ELF image, its constructors and JNI_OnLoad
     AppAdapter& adapter = config_.adapter ? *config_.adapter : bare_adapter;
@@ -633,6 +635,15 @@ void GuestSession::run() {
                     return std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
                 };
                 auto report_start = std::chrono::steady_clock::now();
+                // The whole phase, for the closing `perf total` line: CPU time of this thread, so that other load on
+                // the host does not count.
+                const auto thread_cpu_seconds = [] {
+                    timespec t{};
+                    return clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) == 0 ? static_cast<double>(t.tv_sec) + static_cast<double>(t.tv_nsec) * 1e-9 : 0.0;
+                };
+                const auto phase_start = report_start;
+                const double phase_cpu_start = thread_cpu_seconds();
+                std::uint64_t total_render_instructions = 0, total_pump_instructions = 0, total_drawn = 0;
                 std::uint64_t frames = 0, render_instructions = 0, pump_instructions = 0;
                 double render_seconds = 0, render_worst = 0, pump_seconds = 0, audio_seconds = 0, idle_seconds = 0;
                 dispatcher.reset_import_counts();
@@ -745,6 +756,12 @@ void GuestSession::run() {
                     ++frames;
                     render_instructions += frame.retired;
                     pump_instructions += background.retired;
+                    total_render_instructions += frame.retired;
+                    total_pump_instructions += background.retired;
+                    if (draw) ++total_drawn;
+                    if (draw && config_.perf_log && config_.perf_frames)
+                        log_("perf frame at " + std::to_string(std::chrono::duration<double>(frame_start - session_start).count()) + " s: " +
+                             std::to_string(frame.retired) + " instructions, " + std::to_string(rendered * 1000.0) + " ms");
                     render_seconds += rendered;
                     if (draw) render_worst = std::max(render_worst, rendered);
                     pump_seconds += pumped_seconds;
@@ -771,6 +788,14 @@ void GuestSession::run() {
                         frames = render_instructions = pump_instructions = drawn = still_drawn = 0;
                         render_seconds = render_worst = pump_seconds = audio_seconds = idle_seconds = 0;
                     }
+                }
+                if (config_.perf_log) {
+                    const double cpu = thread_cpu_seconds() - phase_cpu_start;
+                    const std::uint64_t total = total_render_instructions + total_pump_instructions;
+                    log_("perf total: " + std::to_string(total) + " instructions (render " + std::to_string(total_render_instructions) +
+                         ", threads " + std::to_string(total_pump_instructions) + ") in " + std::to_string(total_drawn) + " frames, " +
+                         std::to_string(seconds_since(phase_start)) + " s, thread cpu " + std::to_string(cpu) + " s, " +
+                         std::to_string(total > 0 ? cpu * 1e9 / static_cast<double>(total) : 0.0) + " ns per instruction");
                 }
                 log_(guest_exit ? "guest exit" : "stopped");
                 if (guest_exit && config_.on_guest_exit) config_.on_guest_exit();

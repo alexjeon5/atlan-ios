@@ -6,18 +6,20 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <deque>
 #include <unordered_map>
 
 namespace atlan {
 namespace a32 = uml::cpu::arm64::aarch32;
 namespace {
 constexpr std::size_t max_block = 64;        // instructions per block
-constexpr std::size_t slot_count = 65536;    // direct-mapped lookup table
+constexpr std::size_t initial_slots = std::size_t{1} << 16;  // lookup table size before it grows (a power of two)
 // Cached instructions; everything is flushed beyond this. A block runs on past conditional branches, so code reached
 // from several entry points is held once per entry: a map screen's working set exceeded 2^17 and rebuilt ~36,000
-// blocks a second. At 2^19 one full cache is ~25 MB of FastOps.
+// blocks a second. At 2^19 one full cache is ~32 MB of FastOps.
 constexpr std::size_t max_entries = 1U << 19;
 
+// An instruction without a fast handler: its full decode, kept apart from the FastOps. The FastOp's `key` points here.
 struct Entry {
     a32::Instruction insn;
     a32::PreparedInstruction prepared;  // resolved handler, null when execute_a32() must report
@@ -25,24 +27,6 @@ struct Entry {
     std::uint32_t pc;
     std::uint32_t word;      // A32 word, for the VFP route
     bool route_vfp;          // offer the word to the VFP executor first
-};
-struct Block;
-// The successor a block last continued into, so a repeated transfer skips the table lookup. Links die with
-// the blocks: a flush destroys every block at once.
-struct Link {
-    std::uint64_t key{~std::uint64_t{0}};  // never a canonical key while unused
-    Block* block{};
-    std::uint8_t itstate{};
-};
-struct Block {
-    std::uint64_t key;
-    std::uint8_t itstate;
-    // One per instruction, dense for the execution loop. Where `run` is generic_marker the instruction has no fast
-    // handler and `imm` indexes `entries`, which holds the full decode of only those instructions.
-    std::vector<a32::FastOp> fast;
-    std::vector<Entry> entries;
-    std::array<Link, 2> links{};
-    std::size_t length{};  // fast.size(), kept so the loop does not divide by sizeof(FastOp)
 };
 
 class Adapter final : public a32::A32Memory {
@@ -57,8 +41,12 @@ private:
     CpuState& cpu_;
 };
 
+using a32::FastOp;
+using a32::FastStop;
 // The handler of an instruction without a fast one: hands it back to the block loop.
-unsigned generic_marker(CpuState&, const a32::FastOp&, Memory&) noexcept { return a32::fast_generic; }
+FastStop generic_marker(CpuState&, const FastOp* op, Memory&, std::int64_t credit) {
+    return a32::fast_stop(op, a32::fast_generic, credit);
+}
 // UDF #0, the instruction the import dispatcher writes over the start of a replaced guest function. It is reported
 // straight from the block loop instead of through the generic decoder, because replaced functions are called often.
 constexpr unsigned fast_undefined_trap = 4;
@@ -66,22 +54,38 @@ constexpr unsigned fast_undefined_trap = 4;
 // no guest instruction.
 constexpr unsigned fast_inline_return = 5;
 constexpr std::uint32_t udf_arm = 0xe7f000f0, udf_thumb = 0xde00;
-unsigned undefined_trap(CpuState&, const a32::FastOp&, Memory&) noexcept { return fast_undefined_trap; }
+FastStop undefined_trap(CpuState&, const FastOp* op, Memory&, std::int64_t credit) {
+    return a32::fast_stop(op, fast_undefined_trap, credit);
+}
 // A PC that cannot be fetched (an import trap, a return sentinel): the execute fault Runtime::step() reports. Such
 // a PC gets a block of this one op, so a repeated import call finds it like any other block.
 constexpr unsigned fast_fetch_fault = 6;
-unsigned fetch_fault(CpuState&, const a32::FastOp&, Memory&) noexcept { return fast_fetch_fault; }
+FastStop fetch_fault(CpuState&, const FastOp* op, Memory&, std::int64_t credit) {
+    return a32::fast_stop(op, fast_fetch_fault, credit);
+}
 // An inline function at the trap; `key` holds its InlineFunction. Returns to LR as BX LR does. When the function
 // declines, the trap is reported: `Declined` is the undefined instruction of a replaced function or the fetch fault
 // of an import.
 template <unsigned Declined>
-unsigned inline_call(CpuState& cpu, const a32::FastOp& op, Memory& memory) noexcept {
-    auto* function = reinterpret_cast<InlineFunction*>(static_cast<std::uintptr_t>(op.key));
-    if (!function->run(cpu, memory)) return Declined;
+FastStop inline_call(CpuState& cpu, const FastOp* op, Memory& memory, std::int64_t credit) {
+    auto* function = reinterpret_cast<InlineFunction*>(static_cast<std::uintptr_t>(op->key));
+    if (!function->run(cpu, memory)) return a32::fast_stop(op, Declined, credit);
     ++function->calls;
     cpu.pc = a32::key_from_target(static_cast<std::uint32_t>(cpu.registers[14]));
     cpu.a32_itstate = 0;
-    return fast_inline_return;
+    return a32::fast_stop(op, fast_inline_return, credit + op->remaining);  // the op's charge back: nothing retired
+}
+// The last FastOp of every block: the PC is the instruction after the block's last. Once the block loop has stored
+// the block that starts there in `link`, execution goes on in it without returning to the loop.
+FastStop terminator(CpuState& cpu, const FastOp* op, Memory& memory, std::int64_t credit) {
+    const FastOp* const next = op->link;
+    if (next != nullptr && credit >= next->remaining) [[likely]] {
+        credit -= next->remaining;
+        UML_A32_FAST_GO(next);
+    }
+    (void)cpu;
+    (void)memory;
+    return a32::fast_stop(op, a32::fast_end, credit);
 }
 [[nodiscard]] Event map_event(a32::StepEvent event) noexcept {
     switch (event) {
@@ -94,9 +98,14 @@ unsigned inline_call(CpuState& cpu, const a32::FastOp& op, Memory& memory) noexc
     default: return Event::unsupported_instruction;
     }
 }
-[[nodiscard]] std::size_t slot_of(std::uint64_t key, std::uint8_t itstate) noexcept {
-    const std::uint64_t h = (key ^ (key >> 13) ^ (std::uint64_t{itstate} << 7)) * 0x9e3779b97f4a7c15ULL;
-    return static_cast<std::size_t>(h >> 40) & (slot_count - 1);
+// A block is found by its first PC key and the ITSTATE it was decoded in. A canonical key uses bits 63, 62 and
+// 0-32, so the ITSTATE fits above them, and ~0 is never such a tag.
+constexpr std::uint64_t empty_tag = ~std::uint64_t{0};
+[[nodiscard]] constexpr std::uint64_t tag_of(std::uint64_t key, std::uint8_t itstate) noexcept {
+    return key | std::uint64_t{itstate} << 48;
+}
+[[nodiscard]] constexpr std::size_t hash_of(std::uint64_t tag) noexcept {
+    return static_cast<std::size_t>(((tag ^ (tag >> 13) ^ (tag >> 41)) * 0x9e3779b97f4a7c15ULL) >> 40);
 }
 }
 
@@ -107,34 +116,76 @@ unsigned inline_call(CpuState& cpu, const a32::FastOp& op, Memory& memory) noexc
 }
 struct BlockRunner::Impl {
     Impl(Runtime& runtime) : memory(runtime.memory), cpu(runtime.cpu), adapter(memory, cpu),
-                             profile(a32::FeatureSet{}), slots(slot_count, nullptr) {}
+                             profile(a32::FeatureSet{}), slots(initial_slots),
+                             scratch(std::make_unique<FastOp[]>(max_block + 1)) {}
     Memory& memory;
     CpuState& cpu;
     Adapter adapter;
     a32::Profile profile;
     std::uint64_t generation{};
-    std::vector<std::unique_ptr<Block>> store;
-    std::vector<Block*> slots;
-    std::size_t entries{};  // instructions held by `store`
+    // The FastOps of all blocks, in chunks: a block is `length` FastOps and its terminator, contiguous. Blocks
+    // built one after another (code that runs together) lie next to each other.
+    static constexpr std::size_t chunk_ops = 4096;
+    std::vector<std::unique_ptr<FastOp[]>> chunks;
+    std::size_t chunk_used{chunk_ops};  // of the last chunk; full, so the first block allocates one
+    std::deque<Entry> generic;          // referenced by FastOps; a deque keeps them in place
+    // Open addressing, at most half full: every cached block stays reachable until the next flush.
+    struct Slot {
+        std::uint64_t tag{empty_tag};
+        const FastOp* entry{};
+    };
+    std::vector<Slot> slots;
+    std::size_t blocks{};
+    std::size_t entries{};  // FastOps held by `chunks`
+    std::uint64_t flushes{};  // every flush, whoever asked; lets the block loop see that its FastOps are gone
     std::uint64_t capacity_flushes{};
     std::vector<std::uint64_t> generic_forms = std::vector<std::uint64_t>(a32::kFormCount);
     std::unordered_map<std::uint64_t, InlineFunction*> inlines;  // by the key of the function's first instruction
+    // Where a block runs when the budget ends inside it or its links must not be followed: a copy of its FastOps.
+    std::unique_ptr<FastOp[]> scratch;
 
     void flush() noexcept {
-        store.clear();
+        chunks.clear();
+        chunk_used = chunk_ops;
+        generic.clear();
         entries = 0;
-        std::fill(slots.begin(), slots.end(), nullptr);
+        blocks = 0;
+        slots.assign(initial_slots, Slot{});
+        ++flushes;
+    }
+    [[nodiscard]] const FastOp* find(std::uint64_t tag) const noexcept {
+        const std::size_t mask = slots.size() - 1;
+        for (std::size_t i = hash_of(tag) & mask;; i = (i + 1) & mask) {
+            if (slots[i].tag == tag) return slots[i].entry;
+            if (slots[i].tag == empty_tag) return nullptr;
+        }
+    }
+    void insert(std::uint64_t tag, const FastOp* entry) {
+        if ((blocks + 1) * 2 > slots.size()) {
+            std::vector<Slot> old(slots.size() * 2);
+            old.swap(slots);
+            for (const Slot& slot : old)
+                if (slot.tag != empty_tag) place(slot.tag, slot.entry);
+        }
+        place(tag, entry);
+        ++blocks;
+    }
+    void place(std::uint64_t tag, const FastOp* entry) noexcept {
+        const std::size_t mask = slots.size() - 1;
+        std::size_t i = hash_of(tag) & mask;
+        while (slots[i].tag != empty_tag) i = (i + 1) & mask;
+        slots[i] = {tag, entry};
     }
     // Returns nullptr when not even one instruction can be fetched and decoded
     // into a block; the caller then runs Runtime::step(), which reports why.
-    Block* build(std::uint64_t key, std::uint8_t itstate) {
+    const FastOp* build(std::uint64_t key, std::uint8_t itstate) {
         const bool thumb = a32::key_is_thumb(key);
-        auto block = std::make_unique<Block>();
-        block->key = key;
-        block->itstate = itstate;
+        std::array<FastOp, max_block + 1> ops;
+        std::vector<std::pair<std::size_t, Entry>> without_handler;  // index in `ops`
+        std::size_t count = 0;
         std::uint32_t pc = a32::key_pc(key);
         std::uint8_t it = itstate;
-        for (std::size_t i = 0; i < max_block; ++i) {
+        while (count < max_block) {
             a32::Instruction insn;
             std::uint32_t word = 0;
             std::uint32_t length = 4;
@@ -160,33 +211,38 @@ struct BlockRunner::Impl {
             const bool route = !thumb && (!insn.legal() || !a32::a32_semantics_covers(insn.form) ||
                                           (info.traits & a32::trait::fp_state) != 0 ||
                                           info.check != a32::Check::none);
+            const std::uint64_t self_key = thumb ? a32::t32_key(pc) : a32::a32_key(pc);
             const std::uint32_t next = pc + length;
             const std::uint64_t next_key = thumb ? a32::t32_key(next) : a32::a32_key(next);
-            a32::FastOp fast{};
+            FastOp& fast = ops[count];
+            fast = {};
             if (thumb ? (it == 0 && length == 2 && insn_halfword(host) == udf_thumb) : word == udf_arm) {
                 fast.run = undefined_trap;
-                fast.next_key = next_key;
                 fast.imm = thumb ? udf_thumb : udf_arm;
-                if (i == 0) {
+                if (count == 0) {
                     if (const auto found = inlines.find(key); found != inlines.end()) {
                         fast.run = inline_call<fast_undefined_trap>;
                         fast.key = reinterpret_cast<std::uintptr_t>(found->second);
                     }
                 }
-                block->fast.push_back(fast);
+                fast.self_key = self_key;
+                fast.self_it = it;
+                ++count;
+                it = insn.next_it.bits();
+                pc = next;
                 break;
             }
             // A routed word is offered to the VFP executor first, so only its handlers may take it.
-            if (route ? !vfp::prepare_fast(word, pc, fast)
-                      : !a32::prepare_fast(insn, thumb ? a32::t32_key(pc) : a32::a32_key(pc), fast)) {
+            if (route ? !vfp::prepare_fast(word, pc, fast) : !a32::prepare_fast(insn, self_key, fast)) {
                 fast = {};
                 fast.run = generic_marker;
-                fast.next_key = next_key;
-                fast.next_it = insn.next_it.bits();
-                fast.imm = static_cast<std::uint32_t>(block->entries.size());
-                block->entries.push_back({insn, a32::prepare_a32(insn), next_key, pc, word, route});
+                without_handler.emplace_back(count, Entry{insn, a32::prepare_a32(insn), next_key, pc, word, route});
             }
-            block->fast.push_back(fast);
+            fast.self_key = self_key;
+            fast.self_it = it;
+            ++count;
+            it = insn.next_it.bits();
+            pc = next;
             // Execution leaves a block as soon as the PC is not the next entry's, so where a block ends here only
             // decides how much is decoded ahead. The traits are per form ("may write the PC"), not per
             // instruction: a conditional branch or an ALU/load form that might target the PC continues, and the
@@ -197,36 +253,52 @@ struct BlockRunner::Impl {
             if (always && (info.traits & a32::trait::alu_pc) != 0 && insn.operands.d == 15) break;
             if (always && (info.traits & a32::trait::load_pc) != 0 &&
                 (insn.operands.t == 15 || (insn.operands.registers & 0x8000U) != 0)) break;
-            it = insn.next_it.bits();
-            pc = next;
         }
-        if (block->fast.empty()) return nullptr;
-        return keep(std::move(block));
+        if (count == 0) return nullptr;
+        // The terminator stands for the instruction after the last one decoded.
+        ops[count] = {};
+        ops[count].run = terminator;
+        ops[count].self_key = thumb ? a32::t32_key(pc) : a32::a32_key(pc);
+        ops[count].self_it = it;
+        FastOp* const kept = keep(ops.data(), count, tag_of(key, itstate));
+        for (auto& [index, entry] : without_handler) {
+            generic.push_back(std::move(entry));
+            kept[index].key = reinterpret_cast<std::uintptr_t>(&generic.back());
+        }
+        return kept;
     }
     // The one-op block of a PC that is not executable: the inline function bound to it, or the fetch fault.
-    Block* build_trap(std::uint64_t key, std::uint8_t itstate) {
-        auto block = std::make_unique<Block>();
-        block->key = key;
-        block->itstate = itstate;
-        a32::FastOp fast{};
-        fast.run = fetch_fault;
-        fast.next_key = key;
-        fast.next_it = itstate;
+    const FastOp* build_trap(std::uint64_t key, std::uint8_t itstate) {
+        std::array<FastOp, 2> ops{};
+        ops[0].run = fetch_fault;
+        ops[0].self_key = key;
+        ops[0].self_it = itstate;
         if (const auto found = inlines.find(key); found != inlines.end()) {
-            fast.run = inline_call<fast_fetch_fault>;
-            fast.key = reinterpret_cast<std::uintptr_t>(found->second);
+            ops[0].run = inline_call<fast_fetch_fault>;
+            ops[0].key = reinterpret_cast<std::uintptr_t>(found->second);
         }
-        block->fast.push_back(fast);
-        return keep(std::move(block));
+        ops[1].run = terminator;  // never reached: the op above always leaves
+        ops[1].self_key = key;
+        ops[1].self_it = itstate;
+        return keep(ops.data(), 1, tag_of(key, itstate));
     }
-    Block* keep(std::unique_ptr<Block> block) {
-        block->length = block->fast.size();
-        block->fast.shrink_to_fit();
-        if (entries + block->fast.size() > max_entries) { flush(); ++capacity_flushes; }
-        entries += block->fast.size();
-        Block* raw = block.get();
-        store.push_back(std::move(block));
-        return raw;
+    // Stores `count` FastOps and the terminator after them as the block `tag`.
+    FastOp* keep(FastOp* ops, std::size_t count, std::uint64_t tag) {
+        const std::size_t size = count + 1;
+        if (entries + size > max_entries) { flush(); ++capacity_flushes; }
+        if (chunk_used + size > chunk_ops) {
+            chunks.push_back(std::make_unique<FastOp[]>(chunk_ops));
+            chunk_used = 0;
+        }
+        FastOp* const kept = chunks.back().get() + chunk_used;
+        for (std::size_t i = 0; i < size; ++i) {
+            ops[i].remaining = static_cast<std::uint8_t>(count - i);
+            kept[i] = ops[i];
+        }
+        insert(tag, kept);
+        chunk_used += size;
+        entries += size;
+        return kept;
     }
 };
 
@@ -248,8 +320,14 @@ Result BlockRunner::execute(std::uint64_t budget) noexcept {
         d.generation = d.memory.code_generation();
         flush();
     }
-    std::uint64_t retired = 0;
-    Block* previous = nullptr;
+    // The budget left (FastOp: charged per block, the unused part given back). A budget beyond 2^61 instructions
+    // is cut to that.
+    constexpr std::int64_t most = std::int64_t{1} << 61;
+    const std::int64_t initial = budget > static_cast<std::uint64_t>(most) ? most : static_cast<std::int64_t>(budget);
+    std::int64_t credit = initial;
+    const auto retired = [&] { return static_cast<std::uint64_t>(initial - credit); };
+    // With `Single` the handlers see a credit so far below zero that no link is followed.
+    constexpr std::int64_t unlinked = Single ? std::int64_t{1} << 62 : 0;
     // Block entries are counted in a register and added to the statistics once, when the run ends.
     struct Entries {
         std::uint64_t& total;
@@ -259,102 +337,122 @@ Result BlockRunner::execute(std::uint64_t budget) noexcept {
     // Locals, so the handler calls do not force reloads through `d`.
     CpuState& cpu = d.cpu;
     Memory& memory = d.memory;
+    FastOp* const scratch = d.scratch.get();
+    const auto in_scratch = [&](const FastOp* op) { return op >= scratch && op <= scratch + max_block; };
+    // The FastOp the run last left through for a target that never changes (a direct branch, a terminator); the
+    // block found next is stored as its link.
+    FastOp* link_from = nullptr;
     while (true) {
         const std::uint64_t key = cpu.pc;
         const std::uint8_t it = cpu.a32_itstate;
-        Block* block = nullptr;
-        if (previous != nullptr) {
-            for (const Link& link : previous->links)
-                if (link.key == key && link.itstate == it) { block = link.block; break; }
-        }
-        if (block != nullptr) {
-            ++entries.count;
-        } else if (a32::key_is_canonical(key)) {
-            Block*& slot = d.slots[slot_of(key, it)];
-            if (slot && slot->key == key && slot->itstate == it) {
-                block = slot;
+        const FastOp* op = nullptr;
+        if (a32::key_is_canonical(key)) {
+            op = d.find(tag_of(key, it));
+            if (op != nullptr) {
                 ++entries.count;
             } else {
-                const std::uint64_t flushes = stats_.flushes;
+                const std::uint64_t flushes = d.flushes;
                 const bool fetches = d.memory.translate(a32::key_pc(key), MemoryAccess::execute) != nullptr;
-                try { block = fetches ? d.build(key, it) : d.build_trap(key, it); } catch (...) { block = nullptr; }
-                // build() may have flushed the table; re-resolve the slot and forget the destroyed predecessor.
-                if (stats_.flushes != flushes || d.store.size() <= 1) previous = nullptr;
-                if (block) {
-                    d.slots[slot_of(key, it)] = block;
+                try { op = fetches ? d.build(key, it) : d.build_trap(key, it); } catch (...) { op = nullptr; }
+                // build() may have flushed the cache, and with it the FastOp to link from.
+                if (d.flushes != flushes) link_from = nullptr;
+                if (op != nullptr) {
                     ++stats_.blocks_built;
                     stats_.capacity_flushes = d.capacity_flushes;
                 }
             }
-            if (block != nullptr && previous != nullptr) {
-                Link& link = previous->links[0].block == nullptr ? previous->links[0] : previous->links[1];
-                link = {key, block, it};
-            }
         }
-        if (!block) {
+        if (op == nullptr) {
             ++stats_.slow_steps;
             auto result = runtime_.step();
-            retired += result.retired;
-            if (result.event != Event::retired) { result.retired = retired; return result; }
-            if (Single) return {Event::retired, retired};
-            if (retired >= budget) return {Event::budget_exhausted, retired};
-            previous = nullptr;
+            credit -= static_cast<std::int64_t>(result.retired);
+            if (result.event != Event::retired) { result.retired = retired(); return result; }
+            if (Single) return {Event::retired, retired()};
+            if (credit <= 0) return {Event::budget_exhausted, retired()};
+            link_from = nullptr;
             continue;
         }
-        // Fast handlers do not store the PC or ITSTATE; they follow from the position in the block. The state
-        // is written back where the run leaves the sequence: at its end, before a slow instruction (which may
-        // read the PC or report it), and by a handler that transfers control.
-        const std::size_t count = static_cast<std::size_t>(std::min<std::uint64_t>(block->length, budget - retired));
-        const a32::FastOp* const begin = block->fast.data();
-        const a32::FastOp* const end = begin + count;
-        const a32::FastOp* op = begin;
-        while (op != end) {
-            const a32::FastOp* const start = op;
-            unsigned done = a32::fast_next;
-            for (; op != end; ++op) {
-                done = op->run(cpu, *op, memory);
-                if (done != a32::fast_next) [[unlikely]] break;
+        if (link_from != nullptr) {
+            link_from->link = op;
+            link_from = nullptr;
+        }
+        // Charge the block. When the budget ends inside it, a copy cut to the budget runs instead.
+        const std::int64_t length = op->remaining;
+        if (credit >= length) {
+            credit -= length;
+        } else {
+            const auto count = static_cast<std::size_t>(credit);
+            for (std::size_t i = 0; i < count; ++i) {
+                scratch[i] = op[i];
+                scratch[i].remaining = static_cast<std::uint8_t>(count - i);
             }
-            retired += static_cast<std::uint64_t>(op - start);
-            if (op == end) {
-                cpu.pc = end[-1].next_key;
-                cpu.a32_itstate = end[-1].next_it;
+            scratch[count] = {};
+            scratch[count].run = terminator;
+            scratch[count].self_key = op[count].self_key;
+            scratch[count].self_it = op[count].self_it;
+            op = scratch;
+            credit = 0;
+        }
+        // Fast handlers do not store the PC or ITSTATE. Where the run comes back before an instruction (one without
+        // a fast handler, one that fell back, a trap, the terminator) they are that FastOp's own; a handler that
+        // transferred control wrote them itself.
+        while (true) {
+            FastStop stop = op->run(cpu, op, memory, credit - unlinked);
+#if !UML_A32_FAST_THREADED
+            while (stop.code() == a32::fast_continue) {
+                const FastOp* const next = stop.op();
+                stop = next->run(cpu, next, memory, stop.credit);
+            }
+#endif
+            credit = stop.credit + unlinked;
+            op = stop.op();
+            const unsigned code = stop.code();
+            if (code == a32::fast_jump || code == fast_inline_return) break;
+            if (code == a32::fast_jump_link) {
+                if (!Single && !in_scratch(op)) link_from = const_cast<FastOp*>(op);
                 break;
             }
-            if (done == a32::fast_jump) { ++retired; break; }
-            if (op != begin) {
-                cpu.pc = op[-1].next_key;
-                cpu.a32_itstate = op[-1].next_it;
+            cpu.pc = op->self_key;
+            cpu.a32_itstate = op->self_it;
+            if (code == a32::fast_end) {
+                if (!Single && !in_scratch(op)) link_from = const_cast<FastOp*>(op);
+                break;
             }
-            if (done == a32::fast_fallback) {
+            if (code == a32::fast_fallback) {
                 // Nothing changed. Runtime::step() executes the instruction or reports its event.
                 ++stats_.fallbacks;
                 auto result = runtime_.step();
-                retired += result.retired;
-                if (result.event != Event::retired) { result.retired = retired; return result; }
-                if (cpu.pc != op->next_key) break;
+                if (result.event != Event::retired) {
+                    credit += op->remaining;
+                    result.retired += retired();
+                    return result;
+                }
+                if (cpu.pc != op[1].self_key) { credit += op->remaining - 1; break; }
                 ++op;
                 continue;
             }
-            if (done != a32::fast_generic) [[unlikely]] {
-                // An inline function returned (the write-back above did not apply: it is the first op of its
-                // block), a fetch fault, or UDF #0, reported as Runtime::step() does with the PC at the instruction.
-                if (done == fast_inline_return) break;
-                if (done == fast_fetch_fault)
-                    return {Event::memory_fault, retired, a32::key_pc(cpu.pc), 0, MemoryAccess::execute, false};
-                return {Event::undefined_instruction, retired};
+            if (code != a32::fast_generic) [[unlikely]] {
+                // A fetch fault, or UDF #0: reported as Runtime::step() does, with the PC at the instruction.
+                credit += op->remaining;
+                if (code == fast_fetch_fault)
+                    return {Event::memory_fault, retired(), a32::key_pc(cpu.pc), 0, MemoryAccess::execute, false};
+                return {Event::undefined_instruction, retired()};
             }
             // fast_generic: an instruction without a fast handler.
-            const Entry* const e = &block->entries[op->imm];
+            const Entry* const e = reinterpret_cast<const Entry*>(static_cast<std::uintptr_t>(op->key));
             ++stats_.generic;
             ++d.generic_forms[static_cast<std::size_t>(e->insn.form)];
             bool executed = false;
             if (e->route_vfp) {
                 const auto vfp_done = vfp::execute_a32(cpu, memory, e->word, e->pc);
-                if (vfp_done.kind == vfp::Execution::Kind::fault)
-                    return {Event::memory_fault, retired, vfp_done.address, 0, vfp_done.access, vfp_done.alignment};
-                if (vfp_done.kind == vfp::Execution::Kind::unsupported)
-                    return {Event::unsupported_instruction, retired, e->pc, e->word, MemoryAccess::execute, false, vfp_done.reason};
+                if (vfp_done.kind == vfp::Execution::Kind::fault) {
+                    credit += op->remaining;
+                    return {Event::memory_fault, retired(), vfp_done.address, 0, vfp_done.access, vfp_done.alignment};
+                }
+                if (vfp_done.kind == vfp::Execution::Kind::unsupported) {
+                    credit += op->remaining;
+                    return {Event::unsupported_instruction, retired(), e->pc, e->word, MemoryAccess::execute, false, vfp_done.reason};
+                }
                 executed = vfp_done.kind == vfp::Execution::Kind::retired;
             }
             if (!executed) {
@@ -362,17 +460,16 @@ Result BlockRunner::execute(std::uint64_t budget) noexcept {
                                                     : a32::execute_a32(cpu, e->insn, d.adapter);
                 if (result.event != a32::StepEvent::retired) [[unlikely]] {
                     const Event event = map_event(result.event);
-                    if (event == Event::supervisor_call) ++retired;
-                    return {event, retired, result.fault_address, result.syndrome, result.access, result.alignment};
+                    credit += op->remaining;
+                    return {event, retired() + (event == Event::supervisor_call ? 1U : 0U), result.fault_address,
+                            result.syndrome, result.access, result.alignment};
                 }
             }
-            ++retired;
-            if (cpu.pc != e->next_key) break;
+            if (cpu.pc != e->next_key) { credit += op->remaining - 1; break; }
             ++op;
         }
-        if (Single) return {Event::retired, retired};
-        if (retired >= budget) return {Event::budget_exhausted, retired};
-        previous = block;
+        if (Single) return {Event::retired, retired()};
+        if (credit <= 0) return {Event::budget_exhausted, retired()};
     }
 }
 

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <new>
 #include <stdexcept>
 
 namespace atlan {
@@ -10,7 +11,15 @@ std::uint64_t Memory::next_code_generation() noexcept {
     static std::atomic<std::uint64_t> counter{0};
     return counter.fetch_add(1, std::memory_order_relaxed) + 1;
 }
+Memory::BiasTable Memory::new_bias_table() {
+    auto* table = static_cast<std::uintptr_t*>(std::calloc(bias_entries, sizeof(std::uintptr_t)));
+    if (table == nullptr) throw std::bad_alloc();
+    return BiasTable(table);
+}
 void Memory::set_slot(std::uint32_t page_address, std::byte* data, std::uint8_t permissions) {
+    const std::uintptr_t bias = reinterpret_cast<std::uintptr_t>(data) - page_address;
+    read_bias_[page_address >> 12] = (permissions & static_cast<unsigned>(MemoryAccess::read)) != 0 ? bias : 0;
+    write_bias_[page_address >> 12] = (permissions & static_cast<unsigned>(MemoryAccess::write)) != 0 ? bias : 0;
     auto& leaf = table_[page_address >> 22];
     if (!leaf) {
         if (permissions == 0) return;

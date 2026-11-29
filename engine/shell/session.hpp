@@ -64,6 +64,9 @@ struct SessionConfig {
     // interval; repeated phases are numbered). Slows the guest down.
     std::string profile_path;
     bool perf_log{};         // log instructions, seconds and MIPS per surface/render call, and block cache coverage
+    // With `perf_log`: one line per drawn interactive frame (time since the session started, instructions,
+    // milliseconds), for the cost of a single screen change.
+    bool perf_frames{};
 };
 
 // Loads the guest image and runs its constructors on one dedicated thread.

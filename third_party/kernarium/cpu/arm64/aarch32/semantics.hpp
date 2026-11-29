@@ -169,32 +169,89 @@ struct PreparedInstruction final {
 /*
  * A pre-decoded instruction reduced to one specialised handler and the few
  * operands it reads (semantics_fast.cpp): the block cache's first choice for
- * the commonest integer, memory and branch instructions. run() returns
- * fast_next when the instruction retired and the PC is the next instruction
- * (the handler does not store it: the caller sets the PC and ITSTATE from
- * next_key and next_it where it needs them), fast_jump when it retired and
- * wrote the PC and ITSTATE, and fast_fallback when it
- * changed nothing and execute_a32() must run the instruction instead (a
- * fault, or an access outside the fast path). The handlers reach guest memory
- * through ::atlan::Memory directly and clear the exclusive monitor after a
- * store, as the runtime's A32Memory does.
+ * the commonest integer, memory and branch instructions.
+ *
+ * The handlers of a block run as threaded code. A block is an array of
+ * FastOps that ends with the caller's terminator, and a handler that retired
+ * its instruction with the PC at the next one passes control straight to the
+ * handler of the next FastOp (UML_A32_FAST_NEXT). It does not store the PC or
+ * ITSTATE: every FastOp carries its own (`self_key`, `self_it`), and whoever
+ * leaves the sequence writes them. A handler stops the sequence by returning
+ * a FastStop that names a FastOp and why:
+ *
+ *   fast_fallback   the named instruction changed nothing and execute_a32()
+ *                   must run it instead (a fault, or an access outside the
+ *                   fast path)
+ *   fast_end        the terminator: the PC is the terminator's own
+ *   fast_jump       the named instruction retired and wrote the PC and ITSTATE
+ *   fast_jump_link  the same for a transfer whose target never changes; the
+ *                   caller may store the target block's first FastOp in
+ *                   `link`, and the handler then goes there itself
+ *   fast_generic    returned by the caller's own marker for an instruction
+ *                   without a handler
+ *
+ * `credit` is the instruction budget, charged per block: whoever enters a
+ * block subtracts its length (`remaining` of its first FastOp) and needs the
+ * result to stay non-negative, and whoever leaves early gives back the
+ * instructions that did not run. A handler that leaves after its own
+ * instruction retired returns credit + remaining - 1; one that leaves before
+ * it returns the credit unchanged and the caller adds `remaining`.
+ *
+ * The handlers reach guest memory through ::atlan::Memory directly and clear
+ * the exclusive monitor after a store, as the runtime's A32Memory does.
+ *
+ * Where the compiler cannot guarantee tail calls (UML_A32_FAST_THREADED 0) a
+ * handler returns fast_continue with the FastOp to run next, and the caller
+ * calls it: the same handlers, one call deep.
  */
+#if !defined(UML_A32_FAST_THREADED)
+#if defined(__clang__) && defined(__has_cpp_attribute)
+#if __has_cpp_attribute(clang::musttail)
+#define UML_A32_FAST_THREADED 1
+#endif
+#endif
+#endif
+#if !defined(UML_A32_FAST_THREADED)
+#define UML_A32_FAST_THREADED 0
+#endif
+
 inline constexpr unsigned fast_fallback = 0;
-inline constexpr unsigned fast_next = 1;
+inline constexpr unsigned fast_end = 1;
 inline constexpr unsigned fast_jump = 2;
-/* Returned by the caller's own marker for an instruction without a handler. */
 inline constexpr unsigned fast_generic = 3;
-struct FastOp final {
-	using Run = unsigned (*)(CpuState &cpu, const FastOp &op,
-		::atlan::Memory &memory) noexcept;
+/* 4 to 6 are the caller's own. */
+inline constexpr unsigned fast_jump_link = 7;
+inline constexpr unsigned fast_continue = 8;
+inline constexpr std::uintptr_t fast_code_mask = 63;
+
+struct FastOp;
+struct FastStop final {
+	std::uintptr_t at{};	/* the FastOp's address | the reason */
+	std::int64_t credit{};
+	[[nodiscard]] const FastOp *op() const noexcept
+	{
+		return reinterpret_cast<const FastOp *>(at & ~fast_code_mask);
+	}
+	[[nodiscard]] unsigned code() const noexcept
+	{
+		return static_cast<unsigned>(at & fast_code_mask);
+	}
+};
+struct alignas(64) FastOp final {
+	/* Not noexcept: the compilers refuse a guaranteed tail call inside a
+	 * noexcept function while exceptions are enabled. No handler throws. */
+	using Run = FastStop (*)(CpuState &cpu, const FastOp *op,
+		::atlan::Memory &memory, std::int64_t credit);
 	Run run{};
-	std::uint64_t next_key{};
+	std::uint64_t self_key{};	/* the PC key of this instruction */
 	std::uint64_t key{};
+	const FastOp *link{};		/* see fast_jump_link */
 	std::uint32_t imm{};
 	std::uint32_t imm2{};
 	std::uint16_t cond_mask{};
 	std::uint16_t registers{};
-	std::uint8_t next_it{};
+	std::uint8_t self_it{};		/* ITSTATE before this instruction */
+	std::uint8_t remaining{};	/* instructions from this one to the end of the block */
 	std::uint8_t d{};
 	std::uint8_t n{};
 	std::uint8_t m{};
@@ -205,7 +262,52 @@ struct FastOp final {
 	bool index{};
 	bool wback{};
 };
-/* Fills `out` for the instruction at PC key `key`; false when the instruction
+static_assert(sizeof(FastOp) == 64);
+
+[[nodiscard]] inline FastStop fast_stop(const FastOp *op, unsigned code,
+	std::int64_t credit) noexcept
+{
+	return {reinterpret_cast<std::uintptr_t>(op) | code, credit};
+}
+
+/* Inside a handler (parameters cpu, op, memory, credit): go on with `target`. */
+#if UML_A32_FAST_THREADED
+#define UML_A32_FAST_GO(target) \
+	[[clang::musttail]] return (target)->run(cpu, (target), memory, credit)
+#else
+#define UML_A32_FAST_GO(target) \
+	return ::uml::cpu::arm64::aarch32::fast_stop((target), \
+		::uml::cpu::arm64::aarch32::fast_continue, credit)
+#endif
+/* The instruction retired and the next one follows. */
+#define UML_A32_FAST_NEXT UML_A32_FAST_GO(op + 1)
+/* The instruction retired and wrote the PC key `target_key`; ITSTATE becomes
+ * the next instruction's. */
+#define UML_A32_FAST_JUMP(target_key) \
+	do { \
+		cpu.pc = (target_key); \
+		cpu.a32_itstate = op[1].self_it; \
+		return ::uml::cpu::arm64::aarch32::fast_stop(op, \
+			::uml::cpu::arm64::aarch32::fast_jump, credit + op->remaining - 1); \
+	} while (false)
+/* The same for a target that is the same on every execution: through `link`
+ * once the caller has stored it and while the credit covers the target block. */
+#define UML_A32_FAST_BRANCH(target_key) \
+	do { \
+		credit += op->remaining - 1; \
+		const ::uml::cpu::arm64::aarch32::FastOp *const fast_target = op->link; \
+		if (fast_target != nullptr && credit >= fast_target->remaining) [[likely]] { \
+			credit -= fast_target->remaining; \
+			UML_A32_FAST_GO(fast_target); \
+		} \
+		cpu.pc = (target_key); \
+		cpu.a32_itstate = op[1].self_it; \
+		return ::uml::cpu::arm64::aarch32::fast_stop(op, \
+			::uml::cpu::arm64::aarch32::fast_jump_link, credit); \
+	} while (false)
+
+/* Fills `out` for the instruction at PC key `key` (all but `self_it`,
+ * `remaining` and `link`, which are the caller's); false when the instruction
  * has no fast handler. */
 [[nodiscard]] bool prepare_fast(const Instruction &instruction, std::uint64_t key,
 	FastOp &out) noexcept;
