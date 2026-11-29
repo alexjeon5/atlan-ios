@@ -36,14 +36,15 @@ if(ATLAN_IOS_APP_FILES)
     endif()
   endforeach()
   if(have_icons)
+    set(ATLAN_APP_ICONS)
     foreach(name ${icons})
-      list(APPEND ATLAN_APP_FILES "${ATLAN_IOS_APP_FILES}/${name}")
+      list(APPEND ATLAN_APP_ICONS "${ATLAN_IOS_APP_FILES}/${name}")
     endforeach()
     set(ATLAN_IOS_ICON_PLIST "  <key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array><key>UIPrerenderedIcon</key><false/></dict></dict>
   <key>CFBundleIcons~ipad</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string><string>AppIcon76x76</string><string>AppIcon83.5x83.5</string></array><key>UIPrerenderedIcon</key><false/></dict></dict>
 ")
   endif()
-  message(STATUS "iOS app files built in: ${ATLAN_APP_FILES}")
+  message(STATUS "iOS app files built in: ${ATLAN_APP_FILES} ${ATLAN_APP_ICONS}")
 endif()
 add_executable(AtlanRuntime MACOSX_BUNDLE main.mm ${ATLAN_LAUNCHER_SOURCES} ${ATLAN_LAUNCHER_FONTS} ${ATLAN_APP_FILES} ../apple/metal_gl_backend.mm ../apple/apple_network.mm)
 target_include_directories(AtlanRuntime PRIVATE ../apple)
@@ -56,5 +57,9 @@ set_target_properties(AtlanRuntime PROPERTIES
   MACOSX_BUNDLE_BUNDLE_VERSION "1"
   MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
   XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
-  XCODE_ATTRIBUTE_COMBINE_HIDPI_IMAGES NO  # icon PNGs stay PNGs: the default merges @2x and @3x into one TIFF
   RESOURCE "${ATLAN_LAUNCHER_FONTS};${ATLAN_APP_FILES}")
+if(ATLAN_APP_ICONS)
+  # Copied as they are: as resources Xcode would merge the @2x and @3x PNGs into one TIFF, which is no iOS icon.
+  add_custom_command(TARGET AtlanRuntime POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy ${ATLAN_APP_ICONS} $<TARGET_BUNDLE_DIR:AtlanRuntime>)
+endif()
