@@ -79,12 +79,11 @@ public:
 
 private:
     [[nodiscard]] bool translates(std::uint32_t address, std::uint64_t count, MemoryAccess access) noexcept;
-    // A guest page: `data` points at its 4096 bytes, owned here or aliased from external host memory.
+    // A guest page: `data` points at its 4096 bytes, inside the block of its mapping or in external host memory.
     struct Page {
         std::byte* data{};
         Permissions permissions{};
-        std::unique_ptr<std::byte[]> owned;  // set for ordinary pages
-        std::shared_ptr<void> keepalive;     // set for external pages (shared by all pages of one mapping)
+        std::shared_ptr<void> keepalive;  // the block or the external memory, shared by all pages of one mapping
     };
     std::map<std::uint32_t, std::unique_ptr<Page>> pages_;
     // Two-level lookup table over pages_ (10 + 10 address bits), kept in step by every mutation; translate()

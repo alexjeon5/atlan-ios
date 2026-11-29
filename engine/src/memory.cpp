@@ -5,11 +5,30 @@
 #include <cstring>
 #include <new>
 #include <stdexcept>
+#include <sys/mman.h>
 
 namespace atlan {
 std::uint64_t Memory::next_code_generation() noexcept {
     static std::atomic<std::uint64_t> counter{0};
     return counter.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+namespace {
+// Zero-filled host memory for the pages of one mapping, as one block: guest pages that follow each other do so in
+// the host as well, and a large block comes straight from the system, which hands out its pages (already zero) only
+// as they are first touched. A mapping the guest reserves and barely uses costs neither the time to clear it nor
+// the memory.
+constexpr std::uint64_t system_block = 64 * 1024;
+[[nodiscard]] std::shared_ptr<std::byte> zeroed_block(std::uint64_t size) {
+    if (size >= system_block) {
+        void* block = ::mmap(nullptr, static_cast<std::size_t>(size), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (block == MAP_FAILED) throw std::bad_alloc();
+        return {static_cast<std::byte*>(block), [size](std::byte* p) { ::munmap(p, static_cast<std::size_t>(size)); }};
+    }
+    void* block = std::aligned_alloc(Memory::page_size, static_cast<std::size_t>(size));  // `size` is whole pages
+    if (block == nullptr) throw std::bad_alloc();
+    std::memset(block, 0, static_cast<std::size_t>(size));
+    return {static_cast<std::byte*>(block), [](std::byte* p) { std::free(p); }};
+}
 }
 Memory::BiasTable Memory::new_bias_table() {
     auto* table = static_cast<std::uintptr_t*>(std::calloc(bias_entries, sizeof(std::uintptr_t)));
@@ -41,16 +60,14 @@ void Memory::map(std::uint32_t base, std::uint64_t size, Permissions permissions
             throw std::invalid_argument("overlapping ARM32 mapping");
     // Stage allocations so a failed mapping leaves the address space unchanged.
     decltype(pages_) staged;
+    const std::shared_ptr<std::byte> block = zeroed_block(size);  // released with the last of its pages
+    if (!initial.empty()) std::memcpy(block.get(), initial.data(), initial.size());
     for (std::uint64_t offset = 0; offset < size; offset += page_size) {
         auto page = std::make_unique<Page>();
         page->permissions = permissions;
-        page->owned = std::make_unique<std::byte[]>(page_size);  // value-initialised: zero filled
-        page->data = page->owned.get();
-        if (offset < initial.size()) {
-            const auto count = std::min<std::size_t>(page_size, initial.size() - offset);
-            std::copy_n(initial.data() + offset, count, page->data);
-        }
-        staged.emplace(static_cast<std::uint32_t>(base + offset), std::move(page));
+        page->data = block.get() + offset;
+        page->keepalive = block;
+        staged.emplace_hint(staged.end(), static_cast<std::uint32_t>(base + offset), std::move(page));
     }
     // Allocate the lookup leaves before committing, so a failure still leaves the address space unchanged.
     for (std::uint64_t at = base; at < end; at += std::uint64_t{1} << 22)
