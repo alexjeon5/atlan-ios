@@ -279,6 +279,27 @@ void directories_and_descriptors() {
     check(f.call("rename", {data + 0x60, data + 0xa0}).stop == atlan::Stop::returned && f.r0() == 0 && std::filesystem::exists(f.root / "dir" / "fd2.bin"), "rename");
     check(f.call("remove", {data + 0xa0}).stop == atlan::Stop::returned && f.r0() == 0 && !std::filesystem::exists(f.root / "dir" / "fd2.bin"), "remove");
     check(f.call("remove", {data + 0xa0}).stop == atlan::Stop::returned && f.r0() == 0xffffffff, "remove of a missing file fails");
+    // Small reads of a read-only descriptor come out of a block read ahead: they still see what another descriptor
+    // writes in between, and the end of the file.
+    {
+        { std::ofstream file(f.root / "dir" / "ahead.bin", std::ios::binary); file << std::string(10000, 'a'); }
+        put_text(f.runtime.memory, data + 0x60, "/dir/ahead.bin");
+        check(f.call("open", {data + 0x60, 0, 0}).stop == atlan::Stop::returned && f.r0() >= 3, "open read-only");
+        const auto reader = f.r0();
+        check(f.call("read", {reader, data + 0x100, 4}).stop == atlan::Stop::returned && f.r0() == 4 && text_at(f.runtime.memory, data + 0x100).rfind("aaaa", 0) == 0, "a small read");
+        check(f.call("open", {data + 0x60, 2, 0}).stop == atlan::Stop::returned && f.r0() >= 3, "open the same file read-write");
+        const auto writer = f.r0();
+        put_text(f.runtime.memory, data + 0x80, "WXYZ");
+        check(f.call("lseek", {writer, 4, 0}).stop == atlan::Stop::returned && f.call("write", {writer, data + 0x80, 4}).stop == atlan::Stop::returned && f.r0() == 4, "write behind the reader's position");
+        check(f.call("read", {reader, data + 0x100, 4}).stop == atlan::Stop::returned && f.r0() == 4 && text_at(f.runtime.memory, data + 0x100).rfind("WXYZ", 0) == 0, "the next small read sees the write");
+        check(f.call("read", {reader, data + 0x100, 4}).stop == atlan::Stop::returned && f.r0() == 4 && text_at(f.runtime.memory, data + 0x100).rfind("aaaa", 0) == 0, "and goes on behind it");
+        check(f.call("lseek", {reader, 9998, 0}).stop == atlan::Stop::returned && f.call("read", {reader, data + 0x100, 10}).stop == atlan::Stop::returned && f.r0() == 2, "a small read is short at the end of the file");
+        check(f.call("read", {reader, data + 0x100, 10}).stop == atlan::Stop::returned && f.r0() == 0, "and empty after it");
+        check(f.call("ftruncate", {writer, 2}).stop == atlan::Stop::returned && f.call("lseek", {reader, 0, 0}).stop == atlan::Stop::returned &&
+              f.call("read", {reader, data + 0x100, 10}).stop == atlan::Stop::returned && f.r0() == 2, "a truncation is seen too");
+        check(f.call("close", {reader}).stop == atlan::Stop::returned && f.call("close", {writer}).stop == atlan::Stop::returned && f.stdio.open_descriptors() == 0, "both closed");
+        check(f.call("remove", {data + 0x60}).stop == atlan::Stop::returned && f.r0() == 0, "the file is removed");
+    }
     put_text(f.runtime.memory, data + 0xc0, "/../x");
     check(f.call("open", {data + 0xc0, 0101, 0644}).stop == atlan::Stop::returned && f.r0() == 0xffffffff && get32(f.runtime.memory, data + 0xf00) == 13, "open cannot escape the root");
     check(f.call("open", {data + 0x60, 0x1000000, 0}).stop == atlan::Stop::service_error, "unsupported open flags stop");
