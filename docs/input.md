@@ -92,7 +92,7 @@ CoreLocation은 위성 정보를 공개하지 않는다. 그래서 위치 값의
 
 `ATLAN_INTERACTIVE_SECONDS`로 오래 돌릴 때는 `ATLAN_TAP_FILE=파일`을 주면 실행 중에 그 파일 끝에 붙인 `X,Y[,누름ms]` 줄마다 탭을 하나씩 넣는다(누름 기본 `ATLAN_TAP_HOLD_MS`, 80). 화면을 보면서 다음 탭을 고를 때 쓴다.
 
-주행은 `ATLAN_INTERACTIVE_SECONDS`와 함께 `ATLAN_DRIVE=위도,경도,방위,시속[,시작ms[,끝ms]]`로 흉내 낸다. 시작ms(기본 0)부터 끝ms(기본 끝까지)까지 1초마다 그 방위로 직진한 위치 값(정확도 8m)을 벽시계 시각으로 넣는다. `ATLAN_DRIVE_ACCURACY=미터`로 정확도를, `ATLAN_DRIVE_SIDE=미터`로 오른쪽 치우침을, `ATLAN_DRIVE_UNKNOWN=course|speed|both`로 속도·방위 없는 값을 흉내 낸다. 끝ms에서 멈추면 신호가 끊긴 것처럼 보인다.
+주행은 `ATLAN_INTERACTIVE_SECONDS`와 함께 `ATLAN_DRIVE=위도,경도,방위,시속[,시작ms[,끝ms]]`로 흉내 낸다. 시작ms(기본 0)부터 끝ms(기본 끝까지)까지 1초마다 그 방위로 직진한 위치 값(정확도 8m)을 벽시계 시각으로 넣는다. `ATLAN_DRIVE_ACCURACY=미터`로 정확도를, `ATLAN_DRIVE_SIDE=미터`로 오른쪽 치우침을, `ATLAN_DRIVE_UNKNOWN=course|speed|both`로 속도·방위 없는 값을 흉내 낸다. `ATLAN_DRIVE_STOP=ms[,noisy]`는 그 시각부터 정차(속도 0, 방위 없음. `noisy`면 0.3m/s에 아무 방위)를, `ATLAN_DRIVE_JITTER=미터`는 위치 값마다의 흔들림을 넣는다. 정차 중 6m 흔들림에서 게스트는 위치와 방향을 그대로 붙잡는다(2026-11-30 확인). 끝ms에서 멈추면 신호가 끊긴 것처럼 보인다.
 
 ## 검증 상태
 

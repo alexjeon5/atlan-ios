@@ -184,7 +184,18 @@ int main(int argc, char** argv) {
         while (session.state() == atlan::shell::SessionState::running && std::chrono::steady_clock::now() < deadline) {
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
             if (drive.on && elapsed >= next_fix_ms && (drive.to_ms < 0 || next_fix_ms < drive.to_ms)) {
-                const double metres = drive.kmh / 3.6 * static_cast<double>(next_fix_ms - drive.from_ms) / 1000.0;
+                // ATLAN_DRIVE_STOP=MS[,noisy]: from MS after the start the vehicle stands: the position stays, the speed is 0 and
+                // there is no course (-1); with `noisy`, a crawl instead: 0.3 m/s and a course that points anywhere.
+                // ATLAN_DRIVE_JITTER=METRES: every fix is displaced by up to that much in each direction (a receiver's noise).
+                static const char* stop_text = std::getenv("ATLAN_DRIVE_STOP");
+                static const long stop_ms = stop_text ? std::atol(stop_text) : -1;
+                static const bool stop_noisy = stop_text && std::string(stop_text).find("noisy") != std::string::npos;
+                static const double jitter = std::getenv("ATLAN_DRIVE_JITTER") ? std::atof(std::getenv("ATLAN_DRIVE_JITTER")) : 0.0;
+                static std::uint32_t noise = 12345;
+                const auto unit = [] { noise = noise * 1664525u + 1013904223u; return static_cast<double>(noise >> 8) / 8388608.0 - 1.0; };  // -1..1
+                const bool standing = stop_ms >= 0 && next_fix_ms >= stop_ms;
+                const long moving_ms = standing ? std::max(0L, stop_ms - drive.from_ms) : next_fix_ms - drive.from_ms;
+                const double metres = drive.kmh / 3.6 * static_cast<double>(moving_ms) / 1000.0;
                 const double rad = drive.course * 3.14159265358979323846 / 180.0;
                 const double lat = drive.lat + metres * std::cos(rad) / 111320.0;
                 const double lon = drive.lon + metres * std::sin(rad) / (111320.0 * std::cos(drive.lat * 3.14159265358979323846 / 180.0));
@@ -197,9 +208,15 @@ int main(int argc, char** argv) {
                 const double side_lon = lon + side * std::cos(rad) / (111320.0 * std::cos(drive.lat * 3.14159265358979323846 / 180.0));
                 // ATLAN_DRIVE_UNKNOWN=course|speed|both: the fixes carry no course and/or speed (-1), as CoreLocation's do at times.
                 static const std::string unknown = std::getenv("ATLAN_DRIVE_UNKNOWN") ? std::getenv("ATLAN_DRIVE_UNKNOWN") : "";
-                const double speed = unknown == "speed" || unknown == "both" ? -1.0 : drive.kmh / 3.6;
-                const double course = unknown == "course" || unknown == "both" ? -1.0 : drive.course;
-                input.push(atlan::shell::LocationFix{side_lat, side_lon, 38.0, speed, course, accuracy, static_cast<std::uint64_t>(now_ms)});
+                double speed = unknown == "speed" || unknown == "both" ? -1.0 : drive.kmh / 3.6;
+                double course = unknown == "course" || unknown == "both" ? -1.0 : drive.course;
+                if (standing) {
+                    if (speed >= 0) speed = stop_noisy ? 0.3 : 0.0;
+                    course = stop_noisy ? (unit() + 1.0) * 180.0 : -1.0;
+                }
+                const double noisy_lat = side_lat + jitter * unit() / 111320.0;
+                const double noisy_lon = side_lon + jitter * unit() / (111320.0 * std::cos(drive.lat * 3.14159265358979323846 / 180.0));
+                input.push(atlan::shell::LocationFix{noisy_lat, noisy_lon, 38.0, speed, course, accuracy, static_cast<std::uint64_t>(now_ms)});
                 next_fix_ms += 1000;
             }
             if (next_tap < taps.size() && elapsed >= taps[next_tap].ms) {
