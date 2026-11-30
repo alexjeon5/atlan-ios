@@ -198,8 +198,8 @@ int main() {
     check(!extensions.text.empty(), "extensions string");
 
     // MarginGlBackend: a 64-pixel guest surface in an 80-pixel frame with a 16-pixel margin on the left. A quad from
-    // guest NDC x -1.5 to 0 covers guest pixels -16..32, so frame pixels 0..48; a quad over the whole guest width
-    // is continued over the margin, a quad touching only the left edge is not.
+    // guest NDC x -1.5 to 0 covers guest pixels -16..32, so frame pixels 0..48; a bar over the whole guest width
+    // is continued over the margin, a picture over the whole surface is not, a quad touching only the left edge is not.
     {
         gl.set_surface_size(80, 32);
         atlan::MarginGlBackend margin(gl);
@@ -252,11 +252,16 @@ int main() {
             check(near(at(frame, 80, 8, 16), 0, 0, 255) && near(at(frame, 80, 18, 16), 255, 0, 0), "a narrow panel on the left edge stays out of the margin");
         margin.execute(op(GlOp::clear, {GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT}));
         quad({-1, -1, 1, -1, -1, 1, 1, 1}, {0, 1, 0, 1});
+        margin.execute(op(GlOp::swap_buffers));
+        if (frame_width == 80)
+            check(near(at(frame, 80, 8, 16), 0, 0, 255) && near(at(frame, 80, 18, 16), 0, 255, 0), "a full-screen picture stays out of the margin");
+        margin.execute(op(GlOp::clear, {GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT}));
+        quad({-1, -0.4F, 1, -0.4F, -1, 0.4F, 1, 0.4F}, {0, 1, 0, 1});
         margin.execute(op(GlOp::viewport, {8, 0, 16, 32}));  // inside the surface: shifted, not widened
         quad({-1.5F, -1, 1, -1, -1.5F, 1, 1, 1}, {1, 0, 0, 1});
         margin.execute(op(GlOp::swap_buffers));
         if (frame_width == 80) {
-            check(near(at(frame, 80, 1, 16), 0, 255, 0) && near(at(frame, 80, 78, 16), 0, 255, 0), "a full-width backdrop continues over the margin");
+            check(near(at(frame, 80, 1, 16), 0, 255, 0) && near(at(frame, 80, 78, 16), 0, 255, 0), "a full-width bar continues over the margin");
             check(near(at(frame, 80, 22, 16), 0, 255, 0) && near(at(frame, 80, 25, 16), 255, 0, 0) &&
                   near(at(frame, 80, 39, 16), 255, 0, 0) && near(at(frame, 80, 41, 16), 0, 255, 0), "an inner viewport only moves");
         }

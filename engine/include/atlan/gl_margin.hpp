@@ -15,8 +15,10 @@ namespace atlan {
 // target pixel x + left), and a draw whose viewport reaches the guest's left or right edge also fills that side's
 // margin with what it puts past the edge, the way a wider screen would show it. A scene the guest lays out for its
 // surface (a map) so runs on under the margins, while anything placed inside the surface (buttons, text) stays.
-// A draw that spans the guest's whole width (sky, a full-screen picture, a bar) is drawn once more into each margin,
-// its outermost column drawn out over it, so the margin continues it; nothing on the surface moves or stretches.
+// A bar or band that spans the guest's whole width (a sky, a title bar) is drawn once more into each margin, its
+// outermost column drawn out over it, so the margin continues it; nothing on the surface moves or stretches. A
+// picture half the screen high or more (a menu's background, a junction view) is not: drawn out, its edge is a
+// column of streaks, so the margin beside it stays the clear colour.
 // That needs the draw's positions, so the app names its position attribute and the matrix that takes it to clip
 // space (set_scene_names); a panel that only touches one edge is left alone.
 //

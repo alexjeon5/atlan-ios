@@ -119,6 +119,10 @@ MarginGlBackend::Edges MarginGlBackend::backdrop_edges(const GlCall& draw) {
     // margin through the widened viewport; only one ending on the edge is continued.
     left = left && low >= -1.01F;
     right = right && high <= 1.01F;
+    // A picture half the screen high or more (a menu's background, a junction view beside the map): its edge column
+    // drawn out over the margin is a column of streaks, not a continuation. Only bars and bands (a title bar, a sky)
+    // are continued; behind such a picture the margin keeps what the frame's clear left there.
+    if (over - under >= 1.0F) return {};
     if (left && right) return {true, true};
     if (!left && !right) return {};
     const bool band = top != bottom;

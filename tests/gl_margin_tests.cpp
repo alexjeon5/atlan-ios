@@ -120,7 +120,9 @@ int main(int argc, char** argv) {
         gl.draw(5, {{0, {2, {-1, -1, -0.5F, -1, -1, 1, -0.5F, 1}}}}, 4);
         check(draws() == 1, "a narrow panel on the left edge is drawn once");
         gl.draw(5, {{0, {2, {-1, -1, 1, -1, -1, 1, 1, 1}}}}, 4);
-        check(draws() == 3, "a full-width backdrop is drawn again for the margin");
+        check(draws() == 2, "a full-screen picture is drawn once: its edge would be streaks in the margin");
+        gl.draw(5, {{0, {2, {-1, 0.7F, 1, 0.7F, -1, 1, 1, 1}}}}, 4);
+        check(draws() == 4, "a full-width bar is drawn again for the margin");
         const auto viewports = inner.of(GlOp::viewport);
         check(viewports.size() >= 3 && viewports[viewports.size() - 2].a[0] == 0 && viewports[viewports.size() - 2].a[2] == 60 &&
               viewports.back().a[2] == 860, "into the margin's own viewport, then back");
@@ -131,13 +133,13 @@ int main(int argc, char** argv) {
         // guest pixel 2 (NDC -1 + 4/800) lands on the margin's outer edge, the rest far beyond
         check(close((-1 + 4.0F / 800) * margin_t[0] + margin_t[1], -1) && margin_t[0] > 100, "a column just inside the guest's edge fills the margin");
         gl.draw(5, {{0, {2, {-1, 0.8F, 0.5F, 0.8F, -1, 1, 0.5F, 1}}}}, 4);
-        check(draws() == 6, "so is a band along the top from the left edge (a tiled sky)");
+        check(draws() == 7, "so is a band along the top from the left edge (a tiled sky)");
         gl.draw(5, {{0, {2, {-1, 0.9F, -0.6F, 0.9F, -1, 1, -0.6F, 1}}}}, 4);
-        check(draws() == 7, "but not a small box in the corner");
+        check(draws() == 8, "but not a small box in the corner");
         gl.draw(5, {{0, {2, {-1, 0.8F, -0.8F, 0.8F, -1, 1, -0.8F, 1}}}}, 4);
-        check(draws() == 9, "unless it is the narrow end of that band (a scrolling sky tile)");
+        check(draws() == 10, "unless it is the narrow end of that band (a scrolling sky tile)");
         gl.draw(5, {{0, {2, {-1, -1, 0, -1, -1, 1, 0, 1}}}}, 4);
-        check(draws() == 11, "a wide picture on the left edge (a junction view) continues over the margin");
+        check(draws() == 11, "a tall picture on the left edge (a junction view) is drawn once");
         gl.draw(5, {{0, {2, {-3, 0.8F, -0.5F, 0.8F, -3, 1.2F, -0.5F, 1.2F}}}}, 4);
         check(draws() == 12, "geometry reaching past the edge is drawn once, through the widened viewport");
         Recorder bare;
