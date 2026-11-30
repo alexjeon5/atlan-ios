@@ -15,13 +15,8 @@ namespace atlan {
 // target pixel x + left), and a draw whose viewport reaches the guest's left or right edge also fills that side's
 // margin with what it puts past the edge, the way a wider screen would show it. A scene the guest lays out for its
 // surface (a map) so runs on under the margins, while anything placed inside the surface (buttons, text) stays.
-// A bar or band that spans the guest's whole width (a sky, a title bar) is drawn once more into each margin, its
-// outermost column drawn out over it, so the margin continues it; nothing on the surface moves or stretches. A
-// picture half the screen high or more would show its edge as a column of streaks that way. One over the whole
-// width (a menu's background) is instead drawn once over margins and surface together, a little wider than the
-// guest meant it, while what the guest puts on it (buttons, text) stays in place; one from a single side (a
-// junction view beside the map) is continued into that margin by its reflection, unless its texture's column on
-// that side is transparent (a framed panel over the map, which would be doubled).
+// A draw that spans the guest's whole width (sky, a full-screen picture, a bar) is drawn once more into each margin,
+// its outermost column drawn out over it, so the margin continues it; nothing on the surface moves or stretches.
 // That needs the draw's positions, so the app names its position attribute and the matrix that takes it to clip
 // space (set_scene_names); a panel that only touches one edge is left alone.
 //
@@ -47,11 +42,8 @@ private:
     void set_inner_viewport(std::int32_t x, std::int32_t width);
     void send_transform(const std::array<float, 2>& value);
     GlResult draw(const GlCall& call);
-    // How a backdrop draw reaches the margins: `left`/`right` a bar or band whose edge column is drawn out; `widen` a
-    // picture over the whole width, drawn over margins and surface alike; `mirror_left`/`mirror_right` a tall
-    // picture from one side, continued by its own reflection.
-    struct Edges { bool left{}, right{}, widen{}, mirror_left{}, mirror_right{}; };
-    [[nodiscard]] Edges backdrop_edges(const GlCall& draw);
+    struct Edges { bool left{}, right{}; };
+    [[nodiscard]] Edges backdrop_edges(const GlCall& draw);  // the margins a backdrop draw continues into
     std::vector<std::pair<float, float>> bands_;  // NDC y extents of recent band backdrops, newest first
     GlBackend& inner_;
     std::atomic<std::uint64_t> pending_{0};  // (width << 32) | (left << 16) | right; 0 = unchanged
@@ -61,13 +53,6 @@ private:
     std::array<float, 2> transform_{1, 0};
     std::int32_t grow_left_{}, grow_right_{};  // margin columns the current viewport is widened by
     std::uint32_t program_{};
-    std::uint32_t front_face_{0x0901};  // the guest's glFrontFace (counter-clockwise by default)
-    // Textures whose outermost column is empty or faint (a panel drawn with a transparent frame or a soft shadow): a picture using
-    // one is not reflected into the margin, where it would show as a second strip of the panel.
-    struct EmptyEdge { bool left{}, right{}; };
-    std::map<std::uint32_t, EmptyEdge> empty_edges_;           // texture -> its transparent sides
-    std::uint32_t texture_unit_{};                             // active unit, 0-based
-    std::map<std::uint32_t, std::uint32_t> bound_textures_;    // unit -> the 2D texture bound there
     std::set<std::uint32_t> vertex_shaders_;
     std::map<std::uint32_t, std::int32_t> locations_;          // program -> uniform location (-1: none)
     std::string position_name_, matrix_name_;

@@ -119,18 +119,6 @@ MarginGlBackend::Edges MarginGlBackend::backdrop_edges(const GlCall& draw) {
     // margin through the widened viewport; only one ending on the edge is continued.
     left = left && low >= -1.01F;
     right = right && high <= 1.01F;
-    // A picture half the screen high or more (a menu's background, a junction view beside the map): its edge column
-    // drawn out over the margin is a column of streaks, not a continuation. draw() widens or mirrors it instead.
-    if (over - under >= 1.0F) {
-        Edges picture;
-        picture.widen = left && right;
-        EmptyEdge empty;
-        if (const auto bound = bound_textures_.find(0); bound != bound_textures_.end())
-            if (const auto known = empty_edges_.find(bound->second); known != empty_edges_.end()) empty = known->second;
-        picture.mirror_left = left && !right && high - low >= 2.0F / 3 && !empty.left;  // at least a third of the width
-        picture.mirror_right = right && !left && high - low >= 2.0F / 3 && !empty.right;
-        return picture;
-    }
     if (left && right) return {true, true};
     if (!left && !right) return {};
     const bool band = top != bottom;
@@ -190,42 +178,10 @@ void MarginGlBackend::send_transform(const std::array<float, 2>& value) {
 }
 
 GlResult MarginGlBackend::draw(const GlCall& c) {
-    const auto edges = grow_left_ == 0 && grow_right_ == 0 ? Edges{} : backdrop_edges(c);
-    if (edges.widen) {
-        // A picture over the whole width: over the widened viewport as it is, so it covers the margins too.
-        send_transform({1, 0});
-        return inner_.execute(c);
-    }
     send_transform(transform_);
     auto result = inner_.execute(c);
-    if (edges.mirror_left || edges.mirror_right) {
-        // A tall picture from one side: once more into that margin, reflected at the surface's edge (margin pixel k
-        // from the edge shows guest pixel k from it). The reflection turns the triangles round, so the front face
-        // is turned for the draw.
-        const float guest_width = static_cast<float>(vw_);
-        const auto turned = [this](bool on) {
-            GlCall face;
-            face.op = GlOp::front_face;
-            face.a[0] = on ? (front_face_ == 0x0900 ? 0x0901U : 0x0900U) : front_face_;
-            inner_.execute(face);
-        };
-        turned(true);
-        if (edges.mirror_left && grow_left_ > 0) {
-            const float margin = static_cast<float>(grow_left_);
-            set_inner_viewport(vx_ + static_cast<std::int32_t>(left_) - grow_left_, grow_left_);
-            send_transform({-guest_width / margin, 1 - guest_width / margin});
-            inner_.execute(c);
-        }
-        if (edges.mirror_right && grow_right_ > 0) {
-            const float margin = static_cast<float>(grow_right_);
-            set_inner_viewport(vx_ + static_cast<std::int32_t>(left_) + vw_, grow_right_);
-            send_transform({-guest_width / margin, guest_width / margin - 1});
-            inner_.execute(c);
-        }
-        turned(false);
-        apply_viewport();
-        return result;
-    }
+    if (grow_left_ == 0 && grow_right_ == 0) return result;
+    const auto edges = backdrop_edges(c);
     if (!edges.left && !edges.right) return result;
     // A backdrop (across the whole width, a picture of the screen, or a band from one side such as a tiled sky):
     // draw it again into each margin it reaches, alone, its edge column drawn out over the margin. Inside a margin's own viewport, guest viewport pixel
@@ -305,39 +261,6 @@ GlResult MarginGlBackend::execute(const GlCall& c) {
             }
             break;
         case GlOp::use_program: program_ = c.a[0]; break;
-        case GlOp::front_face: front_face_ = c.a[0]; break;
-        case GlOp::active_texture: texture_unit_ = c.a[0] >= 0x84C0 ? c.a[0] - 0x84C0 : 0; break;  // GL_TEXTURE0
-        case GlOp::bind_texture:
-            if (c.a[0] == 0x0DE1) bound_textures_[texture_unit_] = c.a[1];  // GL_TEXTURE_2D
-            break;
-        case GlOp::delete_texture: empty_edges_.erase(c.id); break;
-        case GlOp::tex_image_2d:
-            if (c.a[0] == 0x0DE1 && c.a[1] == 0) {
-                // Level 0 of the bound texture: are its first and last columns (nearly) transparent? Read for the two
-                // layouts with alpha an interface uses: RGBA bytes and RGBA 4444 words (rows padded to 4 bytes).
-                const std::uint32_t width = c.a[3], height = c.a[4];
-                const bool bytes = c.a[6] == 0x1908 && c.a[7] == 0x1401, words = c.a[6] == 0x1908 && c.a[7] == 0x8033;
-                const std::size_t pixel = bytes ? 4 : 2, row = (width * pixel + 3) & ~std::size_t{3};
-                EmptyEdge empty;
-                if ((bytes || words) && width >= 2 && height != 0 && c.data.size() >= row * height) {
-                    const auto clear = [&](std::size_t x) {
-                        for (std::size_t y = 0; y < height; ++y) {
-                            const std::byte* p = c.data.data() + y * row + x * pixel;
-                            const unsigned alpha = bytes ? std::to_integer<unsigned>(p[3]) : (std::to_integer<unsigned>(p[0]) & 0x0FU) * 17;
-                            if (alpha >= 96) return false;  // a faint shadow or glow round a panel still counts as empty
-                        }
-                        return true;
-                    };
-                    empty.left = clear(0);
-                    empty.right = clear(width - 1);
-                }
-                const auto bound = bound_textures_.find(texture_unit_);
-                if (bound != bound_textures_.end()) {
-                    if (empty.left || empty.right) empty_edges_[bound->second] = empty;
-                    else empty_edges_.erase(bound->second);
-                }
-            }
-            break;
         case GlOp::bind_buffer:
             if (c.a[0] == 0x8892) array_buffer_ = c.a[1];  // GL_ARRAY_BUFFER
             break;
