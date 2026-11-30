@@ -120,9 +120,14 @@ MarginGlBackend::Edges MarginGlBackend::backdrop_edges(const GlCall& draw) {
     left = left && low >= -1.01F;
     right = right && high <= 1.01F;
     // A picture half the screen high or more (a menu's background, a junction view beside the map): its edge column
-    // drawn out over the margin is a column of streaks, not a continuation. Only bars and bands (a title bar, a sky)
-    // are continued; behind such a picture the margin keeps what the frame's clear left there.
-    if (over - under >= 1.0F) return {};
+    // drawn out over the margin is a column of streaks, not a continuation. draw() widens or mirrors it instead.
+    if (over - under >= 1.0F) {
+        Edges picture;
+        picture.widen = left && right;
+        picture.mirror_left = left && !right && high - low >= 2.0F / 3;  // at least a third of the width
+        picture.mirror_right = right && !left && high - low >= 2.0F / 3;
+        return picture;
+    }
     if (left && right) return {true, true};
     if (!left && !right) return {};
     const bool band = top != bottom;
@@ -182,10 +187,42 @@ void MarginGlBackend::send_transform(const std::array<float, 2>& value) {
 }
 
 GlResult MarginGlBackend::draw(const GlCall& c) {
+    const auto edges = grow_left_ == 0 && grow_right_ == 0 ? Edges{} : backdrop_edges(c);
+    if (edges.widen) {
+        // A picture over the whole width: over the widened viewport as it is, so it covers the margins too.
+        send_transform({1, 0});
+        return inner_.execute(c);
+    }
     send_transform(transform_);
     auto result = inner_.execute(c);
-    if (grow_left_ == 0 && grow_right_ == 0) return result;
-    const auto edges = backdrop_edges(c);
+    if (edges.mirror_left || edges.mirror_right) {
+        // A tall picture from one side: once more into that margin, reflected at the surface's edge (margin pixel k
+        // from the edge shows guest pixel k from it). The reflection turns the triangles round, so the front face
+        // is turned for the draw.
+        const float guest_width = static_cast<float>(vw_);
+        const auto turned = [this](bool on) {
+            GlCall face;
+            face.op = GlOp::front_face;
+            face.a[0] = on ? (front_face_ == 0x0900 ? 0x0901U : 0x0900U) : front_face_;
+            inner_.execute(face);
+        };
+        turned(true);
+        if (edges.mirror_left && grow_left_ > 0) {
+            const float margin = static_cast<float>(grow_left_);
+            set_inner_viewport(vx_ + static_cast<std::int32_t>(left_) - grow_left_, grow_left_);
+            send_transform({-guest_width / margin, 1 - guest_width / margin});
+            inner_.execute(c);
+        }
+        if (edges.mirror_right && grow_right_ > 0) {
+            const float margin = static_cast<float>(grow_right_);
+            set_inner_viewport(vx_ + static_cast<std::int32_t>(left_) + vw_, grow_right_);
+            send_transform({-guest_width / margin, guest_width / margin - 1});
+            inner_.execute(c);
+        }
+        turned(false);
+        apply_viewport();
+        return result;
+    }
     if (!edges.left && !edges.right) return result;
     // A backdrop (across the whole width, a picture of the screen, or a band from one side such as a tiled sky):
     // draw it again into each margin it reaches, alone, its edge column drawn out over the margin. Inside a margin's own viewport, guest viewport pixel
@@ -265,6 +302,7 @@ GlResult MarginGlBackend::execute(const GlCall& c) {
             }
             break;
         case GlOp::use_program: program_ = c.a[0]; break;
+        case GlOp::front_face: front_face_ = c.a[0]; break;
         case GlOp::bind_buffer:
             if (c.a[0] == 0x8892) array_buffer_ = c.a[1];  // GL_ARRAY_BUFFER
             break;

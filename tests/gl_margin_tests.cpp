@@ -120,7 +120,8 @@ int main(int argc, char** argv) {
         gl.draw(5, {{0, {2, {-1, -1, -0.5F, -1, -1, 1, -0.5F, 1}}}}, 4);
         check(draws() == 1, "a narrow panel on the left edge is drawn once");
         gl.draw(5, {{0, {2, {-1, -1, 1, -1, -1, 1, 1, 1}}}}, 4);
-        check(draws() == 2, "a full-screen picture is drawn once: its edge would be streaks in the margin");
+        check(draws() == 2 && floats(inner.of(GlOp::uniform_2fv).back()) == std::array<float, 2>{1, 0} && inner.of(GlOp::viewport).back().a[2] == 860,
+              "a full-screen picture is drawn once, over the margin and the surface together");
         gl.draw(5, {{0, {2, {-1, 0.7F, 1, 0.7F, -1, 1, 1, 1}}}}, 4);
         check(draws() == 4, "a full-width bar is drawn again for the margin");
         const auto viewports = inner.of(GlOp::viewport);
@@ -139,9 +140,14 @@ int main(int argc, char** argv) {
         gl.draw(5, {{0, {2, {-1, 0.8F, -0.8F, 0.8F, -1, 1, -0.8F, 1}}}}, 4);
         check(draws() == 10, "unless it is the narrow end of that band (a scrolling sky tile)");
         gl.draw(5, {{0, {2, {-1, -1, 0, -1, -1, 1, 0, 1}}}}, 4);
-        check(draws() == 11, "a tall picture on the left edge (a junction view) is drawn once");
+        const auto mirror_t = floats(inner.of(GlOp::uniform_2fv).back());
+        const auto faces = inner.of(GlOp::front_face);
+        // guest pixel k from the left edge (NDC -1 + 2k/800) lands on margin pixel k from the margin's right edge
+        check(draws() == 12 && close(-1 * mirror_t[0] + mirror_t[1], 1) && close((-1 + 120.0F / 800) * mirror_t[0] + mirror_t[1], -1),
+              "a tall picture on the left edge (a junction view) is continued by its reflection");
+        check(faces.size() == 2 && faces[0].a[0] == 0x0900 && faces[1].a[0] == 0x0901, "with the front face turned for the reflected draw");
         gl.draw(5, {{0, {2, {-3, 0.8F, -0.5F, 0.8F, -3, 1.2F, -0.5F, 1.2F}}}}, 4);
-        check(draws() == 12, "geometry reaching past the edge is drawn once, through the widened viewport");
+        check(draws() == 13, "geometry reaching past the edge is drawn once, through the widened viewport");
         Recorder bare;
         MarginGlBackend plain(bare);
         Driver g2{plain};
