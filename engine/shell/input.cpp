@@ -358,9 +358,9 @@ std::optional<LocationFix> LocationWatch::lost(std::uint64_t now_ms) {
     return out;
 }
 
-LocationFix LocationMotion::complete(const LocationFix& fix, std::uint64_t now_ms) {
+void LocationReport::observe(const LocationFix& fix, std::uint64_t now_ms) {
     if (fixes_ + lost_ == 0) since_ms_ = now_ms;
-    if (!(fix.accuracy_m >= 0)) { ++lost_; return fix; }
+    if (!(fix.accuracy_m >= 0)) { ++lost_; return; }
     if (fixes_ > 0) longest_gap_ms_ = std::max(longest_gap_ms_, now_ms - arrived_ms_);
     arrived_ms_ = now_ms;
     ++fixes_;
@@ -369,35 +369,28 @@ LocationFix LocationMotion::complete(const LocationFix& fix, std::uint64_t now_m
     accuracy_sum_ += fix.accuracy_m;
     if (fix.speed_mps < 0) ++no_speed_;
     if (fix.course_deg < 0) ++no_course_;
-    LocationFix out = fix;
-    double metres = -1, seconds = 0, bearing = -1;
-    if (previous_ && fix.time_ms > previous_->time_ms) {
-        const std::uint64_t gap = fix.time_ms - previous_->time_ms;
-        if (gap <= pair_ms) {
-            constexpr double pi = 3.14159265358979323846, metres_per_degree = 111320.0;
-            const double north = (fix.latitude - previous_->latitude) * metres_per_degree;
-            const double east = (fix.longitude - previous_->longitude) * metres_per_degree * std::cos(fix.latitude * pi / 180.0);
-            metres = std::hypot(north, east);
-            seconds = static_cast<double>(gap) / 1000.0;
-            if (metres >= moved_m) bearing = std::fmod(std::atan2(east, north) * 180.0 / pi + 360.0, 360.0);
-        }
+    speed_max_ = std::max(speed_max_, fix.speed_mps);
+    if (previous_ && fix.time_ms > previous_->time_ms && fix.time_ms - previous_->time_ms <= pair_ms) {
+        constexpr double pi = 3.14159265358979323846, metres_per_degree = 111320.0;
+        const double north = (fix.latitude - previous_->latitude) * metres_per_degree;
+        const double east = (fix.longitude - previous_->longitude) * metres_per_degree * std::cos(fix.latitude * pi / 180.0);
+        const double metres = std::hypot(north, east);
+        moved_m_ += metres;
+        if (fix.speed_mps < 0) moved_no_speed_m_ += metres;
     }
-    if (out.speed_mps < 0 && metres >= 0) out.speed_mps = metres < 1.0 ? 0.0 : metres / seconds;
-    if (out.course_deg >= 0) course_ = out.course_deg;
-    else if (bearing >= 0) out.course_deg = course_ = bearing;
-    else out.course_deg = course_;
     previous_ = fix;
-    return out;
 }
 
-std::optional<std::string> LocationMotion::summary(std::uint64_t now_ms) {
+std::optional<std::string> LocationReport::summary(std::uint64_t now_ms) {
     if (fixes_ + lost_ == 0 || now_ms < since_ms_ + summary_ms) return std::nullopt;
-    char text[200];
-    std::snprintf(text, sizeof text, "location: %u fixes in %.0f s, accuracy %.0f/%.0f/%.0f m, no speed %u, no course %u, longest gap %.1f s, lost %u",
+    char text[260];
+    std::snprintf(text, sizeof text,
+                  "location: %u fixes in %.0f s, accuracy %.0f/%.0f/%.0f m, no speed %u, no course %u, longest gap %.1f s, lost %u, "
+                  "moved %.0f m (%.0f m without speed), top speed %.0f km/h",
                   fixes_, static_cast<double>(now_ms - since_ms_) / 1000.0, accuracy_min_, fixes_ ? accuracy_sum_ / fixes_ : 0.0, accuracy_max_,
-                  no_speed_, no_course_, static_cast<double>(longest_gap_ms_) / 1000.0, lost_);
+                  no_speed_, no_course_, static_cast<double>(longest_gap_ms_) / 1000.0, lost_, moved_m_, moved_no_speed_m_, speed_max_ * 3.6);
     fixes_ = no_speed_ = no_course_ = lost_ = 0;
-    accuracy_sum_ = 0;
+    accuracy_sum_ = moved_m_ = moved_no_speed_m_ = speed_max_ = 0;
     longest_gap_ms_ = 0;
     return std::string(text);
 }

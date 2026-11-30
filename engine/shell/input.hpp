@@ -70,23 +70,20 @@ private:
     std::uint64_t last_ms_{}, next_ms_{};
 };
 
-// Completes fixes that say less than a receiver would, and keeps a short account of what the host delivered. A location
-// service at times reports a position without a speed or a course (-1): the guest would then see a standing vehicle
-// while the position moves. complete() takes the missing speed from the distance to the previous fix (no more than
-// `pair_ms` older) and the missing course from the direction moved, or the last known course when the vehicle moved
-// less than `moved_m`. summary() returns one line per `summary_ms` of fixes (counts and quality, no positions).
-class LocationMotion {
+// A short account of the fixes the host delivered, for the log: summary() returns one line per `summary_ms` of fixes
+// (how many, their accuracy, how many came without a speed or a course, the distance between fixes and how much of it
+// was covered by fixes without a speed; no positions). The fixes themselves are passed on as they came: filling a
+// missing speed from the distance between two fixes made the guest's position restless on a real road.
+class LocationReport {
 public:
     static constexpr std::uint64_t pair_ms = 3000, summary_ms = 60000;
-    static constexpr double moved_m = 3.0;
-    [[nodiscard]] LocationFix complete(const LocationFix& fix, std::uint64_t now_ms);  // now_ms: when it arrived
+    void observe(const LocationFix& fix, std::uint64_t now_ms);  // now_ms: when it arrived
     [[nodiscard]] std::optional<std::string> summary(std::uint64_t now_ms);
 private:
-    std::optional<LocationFix> previous_;  // as delivered, before completion
-    double course_{-1};
+    std::optional<LocationFix> previous_;
     std::uint64_t since_ms_{}, arrived_ms_{}, longest_gap_ms_{};
     unsigned fixes_{}, no_speed_{}, no_course_{}, lost_{};
-    double accuracy_min_{}, accuracy_max_{}, accuracy_sum_{};
+    double accuracy_min_{}, accuracy_max_{}, accuracy_sum_{}, moved_m_{}, moved_no_speed_m_{}, speed_max_{};
 };
 
 // View point (origin top-left) to guest surface pixels, for a surface shown in `shown` (see fit_rect). Points outside
