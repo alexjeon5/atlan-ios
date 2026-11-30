@@ -289,9 +289,12 @@
     (void)manager;
     CLLocation* fix = locations.lastObject;
     if (_locationSource != 1 || !fix || fix.horizontalAccuracy < 0) return;  // an invalid fix carries no position
-    _input.push(atlan::shell::LocationFix{fix.coordinate.latitude, fix.coordinate.longitude, fix.altitude, fix.speed,
-                                          fix.course, fix.horizontalAccuracy,
-                                          static_cast<std::uint64_t>(fix.timestamp.timeIntervalSince1970 * 1000.0)});
+    atlan::shell::LocationFix out{fix.coordinate.latitude, fix.coordinate.longitude, fix.altitude, fix.speed,
+                                  fix.course, fix.horizontalAccuracy,
+                                  static_cast<std::uint64_t>(fix.timestamp.timeIntervalSince1970 * 1000.0)};
+    out.speed_accuracy_mps = fix.speedAccuracy;
+    out.course_accuracy_deg = fix.courseAccuracy;
+    _input.push(out);
 }
 - (void)locationManager:(CLLocationManager*)manager didFailWithError:(NSError*)error {
     (void)manager;

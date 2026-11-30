@@ -185,7 +185,8 @@ int main(int argc, char** argv) {
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
             if (drive.on && elapsed >= next_fix_ms && (drive.to_ms < 0 || next_fix_ms < drive.to_ms)) {
                 // ATLAN_DRIVE_STOP=MS[,noisy]: from MS after the start the vehicle stands: the position stays, the speed is 0 and
-                // there is no course (-1); with `noisy`, a crawl instead: 0.3 m/s and a course that points anywhere.
+                // there is no course (-1); with `noisy`, what a location service may say instead:
+                // 1.8 m/s (accuracy 2 m/s) and a course that points anywhere (accuracy 120 degrees).
                 // ATLAN_DRIVE_JITTER=METRES: every fix is displaced by up to that much in each direction (a receiver's noise).
                 static const char* stop_text = std::getenv("ATLAN_DRIVE_STOP");
                 static const long stop_ms = stop_text ? std::atol(stop_text) : -1;
@@ -211,12 +212,14 @@ int main(int argc, char** argv) {
                 double speed = unknown == "speed" || unknown == "both" ? -1.0 : drive.kmh / 3.6;
                 double course = unknown == "course" || unknown == "both" ? -1.0 : drive.course;
                 if (standing) {
-                    if (speed >= 0) speed = stop_noisy ? 0.3 : 0.0;
+                    if (speed >= 0) speed = stop_noisy ? 1.8 : 0.0;
                     course = stop_noisy ? (unit() + 1.0) * 180.0 : -1.0;
                 }
                 const double noisy_lat = side_lat + jitter * unit() / 111320.0;
                 const double noisy_lon = side_lon + jitter * unit() / (111320.0 * std::cos(drive.lat * 3.14159265358979323846 / 180.0));
-                input.push(atlan::shell::LocationFix{noisy_lat, noisy_lon, 38.0, speed, course, accuracy, static_cast<std::uint64_t>(now_ms)});
+                atlan::shell::LocationFix fix{noisy_lat, noisy_lon, 38.0, speed, course, accuracy, static_cast<std::uint64_t>(now_ms)};
+                if (standing && stop_noisy) { fix.speed_accuracy_mps = 2.0; fix.course_accuracy_deg = 120.0; }
+                input.push(fix);
                 next_fix_ms += 1000;
             }
             if (next_tap < taps.size() && elapsed >= taps[next_tap].ms) {

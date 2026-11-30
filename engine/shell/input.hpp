@@ -31,6 +31,8 @@ struct LocationFix {
     // The host also delivers the receiver's own sentences (NmeaSentence): the fix is only reported to the app
     // adapter, no sentence is built from it and its absence is not taken for a lost signal.
     bool report_only{};
+    double speed_accuracy_mps{-1};   // one standard deviation; negative when unknown
+    double course_accuracy_deg{-1};  // likewise
 };
 // One NMEA 0183 sentence as the host's receiver produced it (a platform that hands them out), passed on unchanged
 // through the location binding that takes a sentence, once.
@@ -72,7 +74,7 @@ private:
 
 // A short account of the fixes the host delivered, for the log: summary() returns one line per `summary_ms` of fixes
 // (how many, their accuracy, how many came without a speed or a course, the distance between fixes and how much of it
-// was covered by fixes without a speed; no positions). The fixes themselves are passed on as they came: filling a
+// was covered by fixes without a speed, how far the reported course was from the direction moved; no positions). The fixes themselves are passed on as they came: filling a
 // missing speed from the distance between two fixes made the guest's position restless on a real road.
 class LocationReport {
 public:
@@ -84,6 +86,31 @@ private:
     std::uint64_t since_ms_{}, arrived_ms_{}, longest_gap_ms_{};
     unsigned fixes_{}, no_speed_{}, no_course_{}, lost_{};
     double accuracy_min_{}, accuracy_max_{}, accuracy_sum_{}, moved_m_{}, moved_no_speed_m_{}, speed_max_{};
+    double course_off_sum_{}, course_off_max_{};  // |course - direction moved| of fixes driving faster than 5 m/s
+    unsigned course_off_fixes_{};
+};
+
+// What a satellite receiver does for a standing vehicle and a location service does not: hold the position and the
+// course. While a vehicle stands, a location service goes on reporting positions that wander by its error, at times
+// with a small speed and a course that points anywhere; an app made for a receiver follows every fix that is fast
+// enough. settle() returns the fix to deliver:
+// - a standing fix (speed under `standing_mps`, or under `doubtful_mps` and no larger than its own accuracy) is held
+//   at the position where the vehicle stopped, with speed 0 and the last trusted course; the hold moves along when
+//   the position has crept further than `creep_m` (or 1.5 times the accuracy);
+// - a fix without a speed keeps a hold until it lies further than `leave_m` (or twice the accuracy) from it;
+// - a moving fix ends the hold at once when it is faster than `doubtful_mps`, otherwise on the second in a row;
+// - a course is trusted from `course_mps` on, when its accuracy is unknown or within `course_trust_deg`; any other
+//   course is replaced by the last trusted one.
+class LocationHold {
+public:
+    static constexpr double standing_mps = 1.0, doubtful_mps = 2.5, course_mps = 2.0, course_trust_deg = 30.0;
+    static constexpr double creep_m = 20.0, leave_m = 30.0;
+    [[nodiscard]] LocationFix settle(const LocationFix& fix);
+    [[nodiscard]] bool holding() const noexcept { return holding_; }
+private:
+    bool holding_{};
+    double latitude_{}, longitude_{}, course_{-1};
+    unsigned moving_fixes_{};
 };
 
 // View point (origin top-left) to guest surface pixels, for a surface shown in `shown` (see fit_rect). Points outside

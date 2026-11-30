@@ -358,6 +358,43 @@ std::optional<LocationFix> LocationWatch::lost(std::uint64_t now_ms) {
     return out;
 }
 
+namespace {
+double metres_between(double lat_a, double lon_a, double lat_b, double lon_b) {
+    constexpr double pi = 3.14159265358979323846, metres_per_degree = 111320.0;
+    return std::hypot((lat_b - lat_a) * metres_per_degree, (lon_b - lon_a) * metres_per_degree * std::cos(lat_a * pi / 180.0));
+}
+}
+
+LocationFix LocationHold::settle(const LocationFix& fix) {
+    if (!(fix.accuracy_m >= 0)) return fix;  // a lost fix says nothing about standing
+    const double v = fix.speed_mps;
+    const bool known = v >= 0;
+    const bool standing = known && (v < standing_mps || (v < doubtful_mps && fix.speed_accuracy_mps >= 0 && v <= fix.speed_accuracy_mps));
+    const bool trusted = fix.course_deg >= 0 && v >= course_mps && !standing &&
+                         (fix.course_accuracy_deg < 0 || fix.course_accuracy_deg <= course_trust_deg);
+    const double away = holding_ ? metres_between(latitude_, longitude_, fix.latitude, fix.longitude) : 0;
+    if (standing) {
+        if (!holding_ || away > std::max(creep_m, 1.5 * fix.accuracy_m)) { latitude_ = fix.latitude; longitude_ = fix.longitude; }
+        holding_ = true;
+        moving_fixes_ = 0;
+    } else if (!known) {
+        if (holding_ && away > std::max(leave_m, 2.0 * fix.accuracy_m)) holding_ = false;
+        moving_fixes_ = 0;
+    } else if (holding_) {
+        if (v >= doubtful_mps || ++moving_fixes_ >= 2) holding_ = false;
+    }
+    if (!holding_) moving_fixes_ = 0;
+    LocationFix out = fix;
+    if (holding_) {
+        out.latitude = latitude_;
+        out.longitude = longitude_;
+        if (known) out.speed_mps = 0;
+    }
+    if (trusted && !holding_) course_ = fix.course_deg;
+    else if (course_ >= 0) out.course_deg = course_;
+    return out;
+}
+
 void LocationReport::observe(const LocationFix& fix, std::uint64_t now_ms) {
     if (fixes_ + lost_ == 0) since_ms_ = now_ms;
     if (!(fix.accuracy_m >= 0)) { ++lost_; return; }
@@ -371,11 +408,17 @@ void LocationReport::observe(const LocationFix& fix, std::uint64_t now_ms) {
     if (fix.course_deg < 0) ++no_course_;
     speed_max_ = std::max(speed_max_, fix.speed_mps);
     if (previous_ && fix.time_ms > previous_->time_ms && fix.time_ms - previous_->time_ms <= pair_ms) {
-        constexpr double pi = 3.14159265358979323846, metres_per_degree = 111320.0;
-        const double north = (fix.latitude - previous_->latitude) * metres_per_degree;
-        const double east = (fix.longitude - previous_->longitude) * metres_per_degree * std::cos(fix.latitude * pi / 180.0);
-        const double metres = std::hypot(north, east);
+        const double metres = metres_between(previous_->latitude, previous_->longitude, fix.latitude, fix.longitude);
         moved_m_ += metres;
+        if (fix.speed_mps > 5 && fix.course_deg >= 0 && metres > 5) {
+            constexpr double pi = 3.14159265358979323846;
+            const double north = fix.latitude - previous_->latitude;
+            const double east = (fix.longitude - previous_->longitude) * std::cos(fix.latitude * pi / 180.0);
+            const double off = std::fabs(std::remainder(fix.course_deg - std::atan2(east, north) * 180.0 / pi, 360.0));
+            course_off_sum_ += off;
+            course_off_max_ = std::max(course_off_max_, off);
+            ++course_off_fixes_;
+        }
         if (fix.speed_mps < 0) moved_no_speed_m_ += metres;
     }
     previous_ = fix;
@@ -383,14 +426,17 @@ void LocationReport::observe(const LocationFix& fix, std::uint64_t now_ms) {
 
 std::optional<std::string> LocationReport::summary(std::uint64_t now_ms) {
     if (fixes_ + lost_ == 0 || now_ms < since_ms_ + summary_ms) return std::nullopt;
-    char text[260];
+    char text[320];
     std::snprintf(text, sizeof text,
                   "location: %u fixes in %.0f s, accuracy %.0f/%.0f/%.0f m, no speed %u, no course %u, longest gap %.1f s, lost %u, "
-                  "moved %.0f m (%.0f m without speed), top speed %.0f km/h",
+                  "moved %.0f m (%.0f m without speed), top speed %.0f km/h, course off movement %.0f/%.0f deg",
                   fixes_, static_cast<double>(now_ms - since_ms_) / 1000.0, accuracy_min_, fixes_ ? accuracy_sum_ / fixes_ : 0.0, accuracy_max_,
-                  no_speed_, no_course_, static_cast<double>(longest_gap_ms_) / 1000.0, lost_, moved_m_, moved_no_speed_m_, speed_max_ * 3.6);
+                  no_speed_, no_course_, static_cast<double>(longest_gap_ms_) / 1000.0, lost_, moved_m_, moved_no_speed_m_, speed_max_ * 3.6,
+                  course_off_fixes_ ? course_off_sum_ / course_off_fixes_ : 0.0, course_off_max_);
     fixes_ = no_speed_ = no_course_ = lost_ = 0;
     accuracy_sum_ = moved_m_ = moved_no_speed_m_ = speed_max_ = 0;
+    course_off_sum_ = course_off_max_ = 0;
+    course_off_fixes_ = 0;
     longest_gap_ms_ = 0;
     return std::string(text);
 }

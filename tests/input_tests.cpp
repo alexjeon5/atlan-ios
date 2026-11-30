@@ -246,8 +246,55 @@ void location_report() {
     check(!report.summary(7700) && !report.summary(60999), "no line before a minute of fixes");
     const auto line = report.summary(61000);
     check(line && line->find("4 fixes in 60 s, accuracy 6/10/20 m, no speed 1, no course 1, longest gap 4.5 s, lost 1, "
-                             "moved 22 m (11 m without speed), top speed 43 km/h") != std::string::npos, "the summary counts what was delivered");
+                             "moved 22 m (11 m without speed), top speed 43 km/h, course off movement 0/0 deg") != std::string::npos, "the summary counts what was delivered");
     check(!report.summary(200000), "nothing delivered, nothing said");
+}
+
+void location_hold() {
+    LocationHold hold;
+    const auto at = [](double north_m, double speed, double course, double accuracy = 10) {
+        return LocationFix{37.5 + north_m / 111320.0, 127.0, 0, speed, course, accuracy, 0};
+    };
+    // Driving: fixes pass as they are and the course is remembered.
+    const auto driving = hold.settle(at(0, 10, 90));
+    check(!hold.holding() && driving.speed_mps == 10 && driving.course_deg == 90, "a moving fix passes unchanged");
+    // Standing: the position stays where the vehicle stopped, whatever the service reports next.
+    const auto stopped = hold.settle(at(10, 0.2, -1));
+    check(hold.holding() && stopped.latitude == at(10, 0, 0).latitude && stopped.speed_mps == 0 && stopped.course_deg == 90, "a standing fix is held with the last course");
+    const auto wandered = hold.settle(at(18, 0.5, 250));
+    check(wandered.latitude == stopped.latitude && wandered.course_deg == 90, "the held position does not wander");
+    // A small speed no larger than its own accuracy, with a course that points anywhere, is still standing.
+    LocationFix doubtful = at(2, 1.8, 300);
+    doubtful.speed_accuracy_mps = 2.0;
+    doubtful.course_accuracy_deg = 120;
+    const auto still = hold.settle(doubtful);
+    check(hold.holding() && still.latitude == stopped.latitude && still.speed_mps == 0 && still.course_deg == 90, "a doubtful speed is standing");
+    // No speed at all: the hold stays near the place, and ends far from it.
+    const auto unknown = hold.settle(at(25, -1, -1));
+    check(hold.holding() && unknown.latitude == stopped.latitude && unknown.speed_mps < 0, "a fix without speed keeps the hold");
+    // Creeping: the hold follows once the position is clearly elsewhere.
+    const auto crept = hold.settle(at(45, 0.6, -1));
+    check(hold.holding() && crept.latitude == at(45, 0, 0).latitude, "a creeping vehicle moves the hold");
+    // One slow moving fix is not yet a start; the second is. A fast one is at once.
+    const auto first = hold.settle(at(47, 1.5, 80));
+    check(hold.holding() && first.latitude == crept.latitude, "one slow moving fix keeps the hold");
+    const auto second = hold.settle(at(49, 1.6, 85));
+    check(!hold.holding() && second.latitude == at(49, 0, 0).latitude && second.course_deg == 90, "the second ends it; a slow course is not trusted");
+    (void)hold.settle(at(49, 0, -1));
+    const auto fast = hold.settle(at(60, 8, 45));
+    check(!hold.holding() && fast.speed_mps == 8 && fast.course_deg == 45, "a fast fix ends the hold at once");
+    // An inaccurate course while moving is replaced; an accurate or unrated one is taken.
+    LocationFix vague = at(70, 8, 200);
+    vague.course_accuracy_deg = 90;
+    check(hold.settle(vague).course_deg == 45, "a vague course is replaced by the last trusted one");
+    (void)hold.settle(at(80, 0, -1));
+    const auto far = hold.settle(at(200, -1, -1));
+    check(!hold.holding() && far.latitude == at(200, 0, 0).latitude, "a fix without speed far away ends the hold");
+    LocationFix lost = at(0, -1, -1, -1);
+    check(hold.settle(lost).latitude == lost.latitude, "a lost fix passes through");
+    // Nothing known yet: the fix's own course is kept.
+    LocationHold fresh;
+    check(fresh.settle(at(0, 0, 123)).course_deg == 123, "without a trusted course the fix keeps its own");
 }
 
 void location_watch() {
@@ -348,6 +395,7 @@ int main() {
         bindings_text();
         nmea();
         location_report();
+    location_hold();
     location_watch();
         delivery();
         std::cout << "input tests passed: " << checks << " checks\n";
