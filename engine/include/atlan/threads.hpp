@@ -189,6 +189,10 @@ private:
     // initialized: Bionic encodes its type in the guest word (0x4000 recursive, 0x8000 error-checking).
     [[nodiscard]] State& state_at(Memory& memory, std::uint32_t address);
     std::unordered_map<std::uint32_t, State> mutexes_;
+    // pthread_mutex_lock from the block loop (ImportDispatcher::bind_inline) when the mutex is free or is a
+    // recursive one the caller holds: an app takes and drops mutexes tens of thousands of times a second and
+    // nearly never waits. Everything else is the service's.
+    static bool lock_inline(CpuState& cpu, Memory& memory, void* table) noexcept;
 };
 
 // pthread condition variables, built on MutexTable and GuestThreads. The condattr word

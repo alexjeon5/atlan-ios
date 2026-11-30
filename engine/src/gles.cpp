@@ -39,7 +39,17 @@ bool write_u32(ImportCall& c, std::uint32_t address, std::uint32_t v) {
 }
 
 struct GlesBinder {
-    static void install(Gles2& g, ImportDispatcher& d) {
+    // A dispatcher front that also lets the block loop call each GL service itself (ImportDispatcher::set_direct):
+    // a frame makes thousands of GL calls, and none of them calls guest code.
+    struct Direct {
+        ImportDispatcher& dispatcher;
+        void bind(const char* name, ImportService service) {
+            dispatcher.bind(name, std::move(service));
+            if (name[0] == 'g' && name[1] == 'l') dispatcher.set_direct(name);
+        }
+    };
+    static void install(Gles2& g, ImportDispatcher& dispatcher) {
+        Direct d{dispatcher};
         const auto simple = [&](const char* name, GlOp op, unsigned argc, unsigned float_mask = 0) {
             d.bind(name, [&g, op, argc, float_mask](ImportCall& c) -> Err {
                 GlCall call;

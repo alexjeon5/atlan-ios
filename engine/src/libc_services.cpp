@@ -280,6 +280,8 @@ void install_libc_services(ImportDispatcher& dispatcher) {
         call.set_result(0);
         return std::nullopt;
     });
+    dispatcher.set_direct("clock_gettime");
+    dispatcher.set_direct("gettimeofday");
     // int gettimeofday(struct timeval* tv, struct timezone* tz): wall clock, 32-bit ABI; tz is reported as UTC.
     dispatcher.bind("gettimeofday", [](ImportCall& call) -> std::optional<std::string> {
         const auto now = std::chrono::system_clock::now().time_since_epoch();

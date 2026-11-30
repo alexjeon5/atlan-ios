@@ -452,15 +452,15 @@ std::vector<NativeSet> conversion_sets(bool exhaustive) {
     std::vector<NativeSet> sets(2);
     NativeSet& set = sets[0];
     set.name = "text conversion (iconv)";
-    set.members.push_back({"multibyte_to_wide", {}, to_wide_service(), true});
-    set.members.push_back({"wide_to_multibyte", {}, to_multibyte_service(), true});
+    set.members.push_back({"multibyte_to_wide", {}, to_wide_service(), true, nullptr, true});
+    set.members.push_back({"wide_to_multibyte", {}, to_multibyte_service(), true, nullptr, true});
     set.verify = [exhaustive](NativeProbe& probe, const NativeSet::Call& guest, const NativeSet::Call& native) {
         return verify(probe, guest, native, exhaustive);
     };
     // Builds whose converter looks codes up in a table (only the direction that matters for start-up time).
     NativeSet& table = sets[1];
     table.name = "text conversion (table)";
-    table.members.push_back({"multibyte_to_wide", {}, table_to_wide_service(), true});
+    table.members.push_back({"multibyte_to_wide", {}, table_to_wide_service(), true, nullptr, true});
     table.verify = verify_table;
     return sets;
 }

@@ -54,6 +54,9 @@ struct NativeSet {
         // Optional register-only form of `service` that the block cache calls in place of the trap
         // (ImportDispatcher::replace_function_inline); false declines to `service`.
         InlineRun inline_run{};
+        // Without `inline_run`: let the block cache call `service` itself (ImportDispatcher::replace_function_direct).
+        // Only for a service that calls no guest code and changes no bindings or executable mappings.
+        bool direct{};
     };
     std::string name;
     std::vector<Member> members;

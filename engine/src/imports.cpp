@@ -72,6 +72,62 @@ void ImportDispatcher::bind_inline(const std::string& name, InlineRunWith inline
     import_inlines_.insert_or_assign(name, ImportInline{nullptr, inline_run, context});
     inline_traps();
 }
+bool ImportDispatcher::replace_function_direct(Runtime& runtime, std::uint32_t address, std::string name, ImportService service) {
+    if (!replace_function(runtime, address, name, std::move(service))) return false;
+    directs_.push_back(std::make_unique<Direct>());
+    directs_.back()->dispatcher = this;
+    directs_.back()->name = name;
+    directs_.back()->service = &hooks_.at(address & ~1U).service;  // elements of hooks_ never move
+    auto entry = std::make_unique<Inline>();
+    entry->key = (address & 1U) != 0 ? uml::cpu::arm64::aarch32::t32_key(address & ~1U) : uml::cpu::arm64::aarch32::a32_key(address);
+    entry->name = std::move(name);
+    entry->function.run_with = direct_call;
+    entry->function.context = directs_.back().get();
+    if (runner_) runner_->set_inline(entry->key, &entry->function);
+    inlines_.push_back(std::move(entry));
+    return true;
+}
+void ImportDispatcher::set_direct(const std::string& name) {
+    for (const auto& direct : directs_)
+        if (direct->name == name) return;
+    directs_.push_back(std::make_unique<Direct>());
+    directs_.back()->dispatcher = this;
+    directs_.back()->name = name;
+    bind_inline(name, direct_call, directs_.back().get());
+}
+bool ImportDispatcher::direct_call(CpuState& cpu, Memory&, void* context) noexcept {
+    auto& direct = *static_cast<Direct*>(context);
+    ImportDispatcher& self = *direct.dispatcher;
+    const std::uint64_t trap_key = cpu.pc;  // the block loop put the PC at the trap, as the dispatcher would find it
+    if (direct.service == nullptr) {
+        const auto found = self.services_.find(direct.name);
+        if (found == self.services_.end()) return false;  // the dispatcher reports the unresolved import
+        direct.service = &found->second;
+    }
+    ImportCall call(self, *self.runner_runtime_, direct.name);
+    std::optional<std::string> error;
+    self.in_direct_ = true;
+    try {
+        if (self.timing_) [[unlikely]] {
+            const auto started = std::chrono::steady_clock::now();
+            error = (*direct.service)(call);
+            self.times_[direct.name] += static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
+        } else {
+            error = (*direct.service)(call);
+        }
+    } catch (const std::exception& thrown) {
+        error = std::string("service threw: ") + thrown.what();
+    } catch (...) {
+        error = "service threw";
+    }
+    self.in_direct_ = false;
+    if (!error && !call.blocked() && !call.transferred() && !call.declined()) [[likely]] return true;
+    self.pending_ = Pending{uml::cpu::arm64::aarch32::key_pc(trap_key), std::move(error),
+                            call.blocked(), call.transferred(), call.declined(), call.block_key(), call.block_deadline(),
+                            cpu.pc, cpu.a32_itstate};
+    return false;
+}
 void ImportDispatcher::inline_traps() {
     for (const auto& [address, name] : traps_) {
         const auto found = import_inlines_.find(name);
@@ -119,6 +175,7 @@ CallOutcome ImportDispatcher::call(Runtime& runtime, std::uint32_t target,
 CallOutcome ImportDispatcher::call_back(Runtime& runtime, std::uint32_t target,
                                         std::span<const std::uint32_t> arguments) {
     if (depth_ == 0 || depth_ >= max_depth) throw std::logic_error("guest callback outside a bounded service");
+    if (in_direct_) throw std::logic_error("a service run from the block loop (set_direct) called back into the guest");
     if (arguments.size() > Runtime::max_call_arguments || (target & ~1U) == return_target_)
         throw std::invalid_argument("invalid scalar AAPCS32 callback");
     const CpuState saved = runtime.cpu;
@@ -289,7 +346,20 @@ CallOutcome ImportDispatcher::run_to_return(Runtime& runtime, std::uint32_t retu
         ++*target.count;
         ImportCall call(*this, runtime, name);
         std::optional<std::string> error;
-        if (timing_) [[unlikely]] {
+        if (pending_ && pending_->trap != trap_address) pending_.reset();  // not this call's
+        if (pending_) {
+            // The service already ran from the block loop (set_direct) and did not simply return: act on that.
+            const Pending done = std::move(*pending_);
+            pending_.reset();
+            error = done.error;
+            if (done.blocked) call.block(done.block_key, done.block_deadline);
+            if (done.declined) call.decline();
+            if (done.transferred) {
+                call.transfer();
+                runtime.cpu.pc = done.pc;
+                runtime.cpu.a32_itstate = done.itstate;
+            }
+        } else if (timing_) [[unlikely]] {
             // The service may reset the counters (and with them `target`'s pointers) through a nested call.
             const auto started = std::chrono::steady_clock::now();
             error = (*target.service)(call);

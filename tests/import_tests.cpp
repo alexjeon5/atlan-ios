@@ -263,8 +263,45 @@ void heap_and_strings() {
     check(g.call(strcpy_trap, {0x9000000, 0x4300}).stop == atlan::Stop::service_error, "strcpy to unmapped memory fails");
 }
 }
+// A service the block cache calls itself (set_direct) behaves like one the dispatcher calls: results, counts, and
+// every outcome other than a plain return, with the service run once per call.
+void direct_services() {
+    Fixture f;
+    constexpr std::uint32_t probe = 0xf0000200, failing = 0xf0000210, moving = 0xf0000220;
+    int calls = 0;
+    check(f.dispatcher.bind("probe", [&calls](atlan::ImportCall& call) -> std::optional<std::string> {
+        ++calls;
+        if (call.arg(0) == 7) return "seven is refused";
+        call.set_result(call.arg(0) * 2 + (call.runtime().pc() == probe ? 1 : 0));
+        return std::nullopt;
+    }) && f.dispatcher.bind_trap(probe, "probe"), "bind the probe service");
+    f.dispatcher.set_direct("probe");
+    check(f.call(probe, {20}).stop == atlan::Stop::returned && f.runtime.cpu.registers[0] == 41 && calls == 1,
+          "a direct service returns its result and sees the PC at its trap");
+    check(f.call(probe, {21}).stop == atlan::Stop::returned && f.runtime.cpu.registers[0] == 43 && calls == 2, "again, from the cached block");
+    check(f.dispatcher.import_counts().at("probe") == 2, "its calls are counted");
+    const auto refused = f.call(probe, {7});
+    check(refused.stop == atlan::Stop::service_error && refused.import == "probe" && refused.message == "seven is refused" && calls == 3,
+          "its error stops the call, and it ran once");
+    check(f.call(probe, {1}).stop == atlan::Stop::returned && f.runtime.cpu.registers[0] == 3 && calls == 4, "and it works after an error");
+    f.dispatcher.set_direct("failing");  // before the service is bound
+    check(f.dispatcher.bind_trap(failing, "failing"), "a trap without a service");
+    const auto unbound = f.call(failing, {});
+    check(unbound.stop == atlan::Stop::unresolved_import && unbound.import == "failing", "a direct import without a service is unresolved");
+    // A service that sets the PC itself: here to the caller's return address, with its own result.
+    check(f.dispatcher.bind("moving", [](atlan::ImportCall& call) -> std::optional<std::string> {
+        call.runtime().cpu.registers[0] = 99;
+        call.runtime().start(static_cast<std::uint32_t>(call.runtime().cpu.registers[14]));
+        call.transfer();
+        return std::nullopt;
+    }) && f.dispatcher.bind_trap(moving, "moving"), "bind the transferring service");
+    f.dispatcher.set_direct("moving");
+    check(f.call(moving, {}).stop == atlan::Stop::returned && f.runtime.cpu.registers[0] == 99, "a transfer made by a direct service is kept");
+}
+
 int main() {
     try {
+        direct_services();
         registration_and_order();
         thumb_destructor();
         explicit_failures();

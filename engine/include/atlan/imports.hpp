@@ -127,6 +127,16 @@ public:
     void bind_inline(const std::string& name, InlineRun inline_run);
     // The same for a service that works on an object: `inline_run` gets `context`, which must outlive the dispatcher.
     void bind_inline(const std::string& name, InlineRunWith inline_run, void* context);
+    // Lets the block cache call the bound service of import `name` itself where execution reaches one of the
+    // import's traps, instead of leaving the block loop for the dispatcher: for services that are called very
+    // often (GL state calls, clock reads). The service sees the same CPU state and may fail, block, transfer or
+    // decline as before; any outcome but a plain return is handed to the dispatcher, which acts on it without
+    // calling the service a second time. Such a service must not call guest code (call, call_back), bind or
+    // replace anything, or change executable mappings: the block loop is still running underneath it.
+    void set_direct(const std::string& name);
+    // replace_function() with the same arrangement for the replacing service: the block cache calls it where the
+    // replaced function starts.
+    bool replace_function_direct(Runtime& runtime, std::uint32_t address, std::string name, ImportService service);
     [[nodiscard]] bool replaces(std::uint32_t address) const noexcept { return hooks_.count(address & ~1U) != 0; }
 
     // Scalar AAPCS32 call with import dispatch. `budget` bounds every instruction
@@ -206,6 +216,26 @@ private:
     std::unordered_map<std::string, ImportInline> import_inlines_;  // bind_inline(), by import name
     // Adds an Inline for every trap of an import bound with bind_inline() that does not have one yet.
     void inline_traps();
+    // set_direct(): one per name, the context of its inline function.
+    struct Direct {
+        ImportDispatcher* dispatcher{};
+        std::string name;
+        const ImportService* service{};  // looked up at the first call; elements of services_ never move
+    };
+    std::vector<std::unique_ptr<Direct>> directs_;
+    static bool direct_call(CpuState& cpu, Memory& memory, void* context) noexcept;
+    // What a direct service did other than return, kept for the dispatcher's visit to the same trap.
+    struct Pending {
+        std::uint32_t trap{};
+        std::optional<std::string> error;
+        bool blocked{}, transferred{}, declined{};
+        std::uint32_t block_key{};
+        std::uint64_t block_deadline{};
+        std::uint64_t pc{};  // as a transferring service left them
+        std::uint8_t itstate{};
+    };
+    std::optional<Pending> pending_;
+    bool in_direct_{};  // a direct service is running: no guest call may start
     std::unordered_map<std::string, std::uint64_t> times_;  // nanoseconds per import while timing_
     bool timing_{};
     std::unordered_map<std::uint32_t, std::string> traps_;  // trap base address -> name

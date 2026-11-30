@@ -238,10 +238,10 @@ Point point(std::mt19937& random) { return {coordinate(random), coordinate(rando
 NativeSet quad_geometry_set() {
     NativeSet set;
     set.name = "quad geometry";
-    set.members.push_back({"orientation", {}, orientation_service(), true});
-    set.members.push_back({"segment_relation", {}, relation_service(), true});
-    set.members.push_back({"inside_polygon", {}, inside_service(), true});
-    set.members.push_back({"rectangle_overlap", {}, overlap_service(), true});
+    set.members.push_back({"orientation", {}, orientation_service(), true, nullptr, true});
+    set.members.push_back({"segment_relation", {}, relation_service(), true, nullptr, true});
+    set.members.push_back({"inside_polygon", {}, inside_service(), true, nullptr, true});
+    set.members.push_back({"rectangle_overlap", {}, overlap_service(), true, nullptr, true});
     set.verify = [](NativeProbe& probe, const NativeSet::Call& guest, const NativeSet::Call& native) {
         std::mt19937 random(20261126);
         const auto same = [&](const char* name, const Words& arguments) {

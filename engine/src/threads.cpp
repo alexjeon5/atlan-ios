@@ -600,7 +600,27 @@ bool MutexTable::try_acquire(std::uint32_t address, std::uint32_t count) {
     state.owner = self();
     return true;
 }
+bool MutexTable::lock_inline(CpuState& cpu, Memory& memory, void* table) noexcept {
+    auto& mutexes = *static_cast<MutexTable*>(table);
+    const auto address = static_cast<std::uint32_t>(cpu.registers[0]);
+    if (address == 0) return false;
+    auto& state = mutexes.state_at(memory, address);
+    const std::uint32_t self = mutexes.self();
+    if (state.count == 0) {
+        state.count = 1;
+        state.owner = self;
+    } else if (state.owner == self && state.type == 1 && state.count != 0xffffffffU) {
+        ++state.count;
+    } else {
+        return false;
+    }
+    cpu.registers[0] = 0;
+    return true;
+}
 void MutexTable::install(ImportDispatcher& dispatcher) {
+    dispatcher.bind_inline("pthread_mutex_lock", lock_inline, this);
+    dispatcher.set_direct("pthread_mutex_unlock");
+    dispatcher.set_direct("pthread_mutex_trylock");
     // int pthread_once(pthread_once_t*, void (*init)(void)): 0 = not run, 1 = running, 2 = done.
     // The initializer runs as a nested host callback, which is never preempted, so state 1
     // can only be seen by the initializer itself.

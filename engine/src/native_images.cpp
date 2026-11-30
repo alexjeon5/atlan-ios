@@ -358,10 +358,10 @@ NativeSet pod_source_set() {
     set.members.push_back({"pod_source_read", {"_ZN13CSourceStream4ReadEPvj"}, read, true, pod::read_inline});
     set.members.push_back({"pod_source_skip", {"_ZN13CSourceStream4SkipEj"}, skip, true, pod::skip_inline});
     // Read32 for unsigned, int and float: the same code three times.
-    set.members.push_back({"pod_source_read32", {"_ZN7CSource6Read32IjEEbRT_"}, read32, true});
-    set.members.push_back({"pod_source_read32_int", {"_ZN7CSource6Read32IiEEbRT_"}, read32, false});
-    set.members.push_back({"pod_source_read32_float", {"_ZN7CSource6Read32IfEEbRT_"}, read32, false});
-    set.members.push_back({"pod_source_marker", {"_ZN7CSource10ReadMarkerERjS0_"}, marker, false});
+    set.members.push_back({"pod_source_read32", {"_ZN7CSource6Read32IjEEbRT_"}, read32, true, nullptr, true});
+    set.members.push_back({"pod_source_read32_int", {"_ZN7CSource6Read32IiEEbRT_"}, read32, false, nullptr, true});
+    set.members.push_back({"pod_source_read32_float", {"_ZN7CSource6Read32IfEEbRT_"}, read32, false, nullptr, true});
+    set.members.push_back({"pod_source_marker", {"_ZN7CSource10ReadMarkerERjS0_"}, marker, false, nullptr, true});
     set.inspect = [stream_read_address](Memory& memory, const std::map<std::string, std::uint32_t>& located) {
         const auto at = [&](const char* name) { const auto it = located.find(name); return it == located.end() ? 1U : it->second; };
         std::vector<std::uint32_t> read_calls, skip_calls, marker_calls;

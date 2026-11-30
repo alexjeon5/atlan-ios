@@ -69,8 +69,15 @@ FastStop fetch_fault(CpuState&, const FastOp* op, Memory&, std::int64_t credit) 
 template <unsigned Declined>
 FastStop inline_call(CpuState& cpu, const FastOp* op, Memory& memory, std::int64_t credit) {
     auto* function = reinterpret_cast<InlineFunction*>(static_cast<std::uintptr_t>(op->key));
-    if (function->run_with != nullptr ? !function->run_with(cpu, memory, function->context) : !function->run(cpu, memory))
+    if (function->run_with != nullptr) {
+        // A function with an object behind it may be a whole service (ImportDispatcher::set_direct): it finds the PC
+        // and ITSTATE at the trap, as it would when the dispatcher called it.
+        cpu.pc = op->self_key;
+        cpu.a32_itstate = op->self_it;
+        if (!function->run_with(cpu, memory, function->context)) return a32::fast_stop(op, Declined, credit);
+    } else if (!function->run(cpu, memory)) {
         return a32::fast_stop(op, Declined, credit);
+    }
     ++function->calls;
     // Back to the caller, in its block when that was entered lately. The op's charge comes back: nothing retired.
     const std::uint64_t key = a32::key_from_target(static_cast<std::uint32_t>(cpu.registers[14]));

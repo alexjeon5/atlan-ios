@@ -227,6 +227,8 @@ unsigned install_native_functions(ImportDispatcher& dispatcher, Runtime& runtime
             } else for (const std::uint32_t address : it->second)
                 any |= member.inline_run != nullptr
                            ? dispatcher.replace_function_inline(runtime, address, "native:" + member.name, member.service, member.inline_run)
+                           : member.direct
+                           ? dispatcher.replace_function_direct(runtime, address, "native:" + member.name, member.service)
                            : dispatcher.replace_function(runtime, address, "native:" + member.name, member.service);
             if (any) {
                 ++installed;
