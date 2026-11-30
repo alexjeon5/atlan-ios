@@ -85,6 +85,14 @@ void bindings_text() {
           parsed->matching(InputEvent{TouchEvent{TouchPhase::up, 0, 0, 0, 0}}).front()->name == "onRelease", "events find their bindings");
     check(InputBindings{}.empty() && InputBindings{}.matching(InputEvent{LocationFix{}}).empty(), "empty bindings bind nothing");
 
+    // The receiver's own sentence goes once, through the first rule that takes a sentence; a fix that comes with
+    // such sentences is for the embedder only.
+    const auto raw = parsed->matching(InputEvent{NmeaSentence{"$GPRMC"}});
+    check(raw.size() == 1 && raw.front() == &parsed->location[1], "a receiver sentence takes the first text rule");
+    LocationFix reported{};
+    reported.report_only = true;
+    check(parsed->matching(InputEvent{reported}).empty(), "a report-only fix calls nothing");
+
     // Two builds of one app export the same touch native with different parameters: both rules are kept as
     // alternatives, and choose_bindings() keeps the first one the running build declares.
     const auto builds = parse_input_bindings(
@@ -290,6 +298,14 @@ void delivery() {
     check(with_text && *with_text == std::vector<std::uint32_t>{1, 2, 0xe0000004} && seen == "0" + nmea_gga(fix), "String argument is the sentence's handle");
     check(!native_call_words(text, fix, {}, 1, 2, error) && error.find("String") != std::string::npos, "a text argument needs a String maker");
     check(native_call_count(text, fix) == 1 && native_call_count(text, TouchEvent{}) == 1, "one sentence, one call");
+    const NmeaSentence own{"$GNGSA,A,3,01,02,03*00\r\n"};
+    const auto with_own = native_call_words(text, own, {}, 1, 2, error, [&](std::size_t, const std::string& s) {
+        seen = s;
+        return std::uint32_t{0xe0000008};
+    });
+    check(with_own && *with_own == std::vector<std::uint32_t>{1, 2, 0xe0000008} && seen == own.text && native_call_count(text, own) == 1,
+          "a receiver sentence is passed unchanged, whatever the rule's sentence type");
+    check(native_call_words(padded, own, {}, 1, 2, error).has_value(), "a receiver sentence has no fix values");
 
     // gsv is several sentences: one call per sentence, `part` picks it.
     NativeBinding sky{"example/Input", "onSentence", "(Ljava/lang/String;)V", {{InputSource::gsv, 1}}};

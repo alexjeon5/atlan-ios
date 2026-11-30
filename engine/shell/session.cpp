@@ -552,7 +552,7 @@ void GuestSession::run() {
                     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
                 bool fresh_fix = false;
                 for (const auto& event : events)
-                    if (const auto* fix = std::get_if<LocationFix>(&event)) { location_watch.observe(*fix, now_ms); fresh_fix = true; }
+                    if (const auto* fix = std::get_if<LocationFix>(&event); fix && !fix->report_only) { location_watch.observe(*fix, now_ms); fresh_fix = true; }
                 if (!fresh_fix && !input_bindings.location.empty())
                     if (const auto lost = location_watch.lost(now_ms)) events.emplace_back(*lost);
                 for (const auto& event : events) {
@@ -560,6 +560,7 @@ void GuestSession::run() {
                     if (touch) touched = true;
                     if (const auto* fix = std::get_if<LocationFix>(&event)) adapter.location_delivered(*fix);
                     const auto bindings = input_bindings.matching(event);
+                    if (const auto* fix = std::get_if<LocationFix>(&event); fix && fix->report_only) continue;
                     if (bindings.empty()) note(std::string("input: no binding for ") + (touch ? "touch" : "location") + " events");
                     for (const auto* binding : bindings) {
                     const auto target = resolve(*binding);

@@ -252,9 +252,16 @@ void native_touch(JNIEnv*, jclass, jint phase, jint pointer, jfloat x, jfloat y,
                                    point.x, point.y, static_cast<std::uint64_t>(time_ms)});
 }
 
+// `sentences`: the receiver's own NMEA sentences are delivered too (native_nmea), so this fix is only reported.
 void native_location(JNIEnv*, jclass, jdouble latitude, jdouble longitude, jdouble altitude, jdouble speed,
-                     jdouble course, jdouble accuracy, jlong time_ms) {
-    host().input.push(shell::LocationFix{latitude, longitude, altitude, speed, course, accuracy, static_cast<std::uint64_t>(time_ms)});
+                     jdouble course, jdouble accuracy, jlong time_ms, jboolean sentences) {
+    host().input.push(shell::LocationFix{latitude, longitude, altitude, speed, course, accuracy, static_cast<std::uint64_t>(time_ms),
+                                         sentences == JNI_TRUE});
+}
+// One sentence of the device's receiver, as the original app's listener gets it.
+void native_nmea(JNIEnv* env, jclass, jstring sentence) {
+    if (sentence == nullptr) return;
+    host().input.push(shell::NmeaSentence{text(env, sentence)});
 }
 
 void native_network(JNIEnv*, jclass, jboolean available) { host().network.store(available == JNI_TRUE); }
@@ -282,7 +289,8 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* java_vm, void*) {
         {"nativeSetWindow", "(Landroid/view/Surface;)V", reinterpret_cast<void*>(native_set_window)},
         {"nativeViewSize", "(II)V", reinterpret_cast<void*>(native_view_size)},
         {"nativeTouch", "(IIFFJ)V", reinterpret_cast<void*>(native_touch)},
-        {"nativeLocation", "(DDDDDDJ)V", reinterpret_cast<void*>(native_location)},
+        {"nativeLocation", "(DDDDDDJZ)V", reinterpret_cast<void*>(native_location)},
+        {"nativeNmea", "(Ljava/lang/String;)V", reinterpret_cast<void*>(native_nmea)},
         {"nativeNetwork", "(Z)V", reinterpret_cast<void*>(native_network)},
     };
     const JNINativeMethod http_methods[] = {

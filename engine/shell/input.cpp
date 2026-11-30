@@ -36,6 +36,12 @@ void InputQueue::push(const LocationFix& fix) {
     events_.emplace_back(fix);
 }
 
+void InputQueue::push(NmeaSentence sentence) {
+    std::lock_guard guard(lock_);
+    if (events_.size() >= capacity) { ++dropped_; return; }
+    events_.emplace_back(std::move(sentence));
+}
+
 std::vector<InputEvent> InputQueue::drain() {
     std::lock_guard guard(lock_);
     std::vector<InputEvent> out;
@@ -62,11 +68,21 @@ bool InputBindings::empty() const noexcept {
     return location.empty();
 }
 
+namespace {
+bool is_text(InputSource source);
+}
+
 std::vector<const NativeBinding*> InputBindings::matching(const InputEvent& event) const {
     std::vector<const NativeBinding*> out;
     if (const auto* t = std::get_if<TouchEvent>(&event)) {
         if (const auto& rules = touch[static_cast<std::size_t>(t->phase)]; !rules.empty()) out.push_back(&rules.front());
-    } else {
+    } else if (std::holds_alternative<NmeaSentence>(event)) {
+        // A sentence of the host's receiver goes once, through the first rule that takes a sentence.
+        for (const auto& binding : location) {
+            const bool takes_text = std::any_of(binding.arguments.begin(), binding.arguments.end(), [](const auto& a) { return is_text(a.source); });
+            if (takes_text) { out.push_back(&binding); break; }
+        }
+    } else if (!std::get<LocationFix>(event).report_only) {
         for (const auto& binding : location) out.push_back(&binding);
     }
     return out;
@@ -156,8 +172,8 @@ double source_value(const InputArgument& a, const InputEvent& event, const std::
             case InputSource::time: v = static_cast<double>(t->time_ms); break;
             default: break;
         }
-    } else {
-        const auto& f = std::get<LocationFix>(event);
+    } else if (const auto* fix = std::get_if<LocationFix>(&event)) {
+        const auto& f = *fix;
         switch (a.source) {
             case InputSource::time: v = static_cast<double>(f.time_ms); break;
             case InputSource::latitude: v = f.latitude; break;
@@ -442,8 +458,9 @@ std::optional<std::vector<std::uint32_t>> native_call_words(
         const auto source = binding.arguments[i].source;
         if (is_text(source) || types[i] == 's') {
             const auto* fix = std::get_if<LocationFix>(&event);
-            if (!is_text(source) || types[i] != 's' || !fix) { error = binding.name + binding.signature + " text argument mismatch"; return std::nullopt; }
-            const auto texts = sentences(source, *fix);
+            const auto* raw = std::get_if<NmeaSentence>(&event);
+            if (!is_text(source) || types[i] != 's' || (!fix && !raw)) { error = binding.name + binding.signature + " text argument mismatch"; return std::nullopt; }
+            const auto texts = raw ? std::vector<std::string>{raw->text} : sentences(source, *fix);
             const auto handle = strings ? strings(i, texts[std::min(part, texts.size() - 1)]) : 0;
             if (handle == 0) { error = binding.name + binding.signature + " cannot create its String argument"; return std::nullopt; }
             words.push_back(handle);

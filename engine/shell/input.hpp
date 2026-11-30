@@ -28,8 +28,16 @@ struct LocationFix {
     double course_deg{};   // clockwise from true north; negative when unknown
     double accuracy_m{};   // horizontal accuracy radius; negative when invalid
     std::uint64_t time_ms{};  // Unix epoch milliseconds of the fix
+    // The host also delivers the receiver's own sentences (NmeaSentence): the fix is only reported to the app
+    // adapter, no sentence is built from it and its absence is not taken for a lost signal.
+    bool report_only{};
 };
-using InputEvent = std::variant<TouchEvent, LocationFix>;
+// One NMEA 0183 sentence as the host's receiver produced it (a platform that hands them out), passed on unchanged
+// through the location binding that takes a sentence, once.
+struct NmeaSentence {
+    std::string text;
+};
+using InputEvent = std::variant<TouchEvent, LocationFix, NmeaSentence>;
 
 // Thread-safe queue from the UI thread to the guest thread. A move replaces a queued move of the same finger when it
 // is the newest touch event, and a fix replaces a queued fix when it is the newest event, so a slow guest sees the
@@ -40,6 +48,7 @@ public:
     static constexpr std::size_t capacity = 256;
     void push(const TouchEvent& event);
     void push(const LocationFix& fix);
+    void push(NmeaSentence sentence);  // dropped when the queue is full
     [[nodiscard]] std::vector<InputEvent> drain();
     [[nodiscard]] std::uint64_t dropped() const;
 private:

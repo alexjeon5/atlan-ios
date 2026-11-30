@@ -8,6 +8,7 @@ import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.location.OnNmeaMessageListener;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.os.Build;
@@ -45,6 +46,8 @@ public abstract class GuestActivity extends Activity implements SurfaceHolder.Ca
     private int viewWidth, viewHeight;
     private boolean permissionsSettled, started;
     private LocationManager locations;
+    private OnNmeaMessageListener nmeaListener;
+    private static volatile boolean sentences;  // the receiver's NMEA sentences are being delivered
     private LocationListener locationListener;
     private ConnectivityManager connectivity;
     private ConnectivityManager.NetworkCallback networkCallback;
@@ -225,18 +228,36 @@ public abstract class GuestActivity extends Activity implements SurfaceHolder.Ca
             locations.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0L, 0.0F, locationListener, Looper.getMainLooper());
         } catch (Exception e) {
             locationListener = null;
+            return;
         }
+        // The receiver's own NMEA sentences, as the original app listens for them: the guest then sees the real
+        // satellites and fix. Where they cannot be had, sentences are built from the fixes instead.
+        nmeaListener = new OnNmeaMessageListener() {
+            @Override
+            public void onNmeaMessage(String message, long timestamp) {
+                nativeNmea(message);
+            }
+        };
+        try {
+            sentences = locations.addNmeaListener(nmeaListener, new android.os.Handler(Looper.getMainLooper()));
+        } catch (Exception e) {
+            sentences = false;
+        }
+        if (!sentences) nmeaListener = null;
     }
 
     private void stopLocation() {
         if (locations != null && locationListener != null) locations.removeUpdates(locationListener);
+        if (locations != null && nmeaListener != null) locations.removeNmeaListener(nmeaListener);
         locationListener = null;
+        nmeaListener = null;
+        sentences = false;
     }
 
     private static void location(Location fix) {
         nativeLocation(fix.getLatitude(), fix.getLongitude(), fix.hasAltitude() ? fix.getAltitude() : 0.0,
                 fix.hasSpeed() ? fix.getSpeed() : -1.0, fix.hasBearing() ? fix.getBearing() : -1.0,
-                fix.hasAccuracy() ? fix.getAccuracy() : 0.0, fix.getTime());
+                fix.hasAccuracy() ? fix.getAccuracy() : 0.0, fix.getTime(), sentences);
     }
 
     private void startNetwork() {
@@ -313,6 +334,7 @@ public abstract class GuestActivity extends Activity implements SurfaceHolder.Ca
     private static native void nativeViewSize(int width, int height);
     private static native void nativeTouch(int phase, int pointer, float x, float y, long timeMs);
     private static native void nativeLocation(double latitude, double longitude, double altitude, double speed,
-                                              double course, double accuracy, long timeMs);
+                                              double course, double accuracy, long timeMs, boolean sentences);
+    private static native void nativeNmea(String sentence);
     private static native void nativeNetwork(boolean available);
 }
