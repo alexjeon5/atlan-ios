@@ -232,7 +232,14 @@
 // Where the navigation's position comes from: the device, or the developer setting's fixed position (launcher
 // settings), switched live whenever the setting changes once the navigation has started.
 - (void)startLocation {
-    if (_locationSource == 0) _locationSource = -1;  // wanted, source not chosen yet
+    if (_locationSource == 0) {
+        _locationSource = -1;  // wanted, source not chosen yet
+        // The log says when the app was not in front, and the updates are asked for again when it returns: the
+        // location service may stop them while the app is inactive.
+        NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+        [center addObserver:self selector:@selector(appBecameActive) name:UIApplicationDidBecomeActiveNotification object:nil];
+        [center addObserver:self selector:@selector(appWillResign) name:UIApplicationWillResignActiveNotification object:nil];
+    }
     [self applyLocationSource];
 }
 - (void)applyLocationSource {
@@ -297,8 +304,30 @@
     _input.push(out);
 }
 - (void)locationManager:(CLLocationManager*)manager didFailWithError:(NSError*)error {
-    (void)manager;
-    if (error.code != kCLErrorLocationUnknown) [self note:[NSString stringWithFormat:@"location failed: %@", error.localizedDescription]];
+    if (error.code == kCLErrorLocationUnknown) return;
+    const CLAuthorizationStatus status = manager.authorizationStatus;
+    [self note:[NSString stringWithFormat:@"location failed: %@ code %ld, authorization %d, app state %ld", error.domain,
+                                          (long)error.code, (int)status, (long)UIApplication.sharedApplication.applicationState]];
+    // "Denied" while the app is still allowed: the service stopped the updates; ask for them again shortly.
+    const bool allowed = status == kCLAuthorizationStatusAuthorizedWhenInUse || status == kCLAuthorizationStatusAuthorizedAlways;
+    if (error.code == kCLErrorDenied && allowed && _locationSource == 1) {
+        __weak ShellViewController* weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [weakSelf restartLocationUpdates]; });
+    }
+}
+- (void)restartLocationUpdates {
+    if (_locationSource != 1 || !_location) return;
+    const CLAuthorizationStatus status = _location.authorizationStatus;
+    if (status != kCLAuthorizationStatusAuthorizedWhenInUse && status != kCLAuthorizationStatusAuthorizedAlways) return;
+    [_location stopUpdatingLocation];
+    [_location startUpdatingLocation];
+}
+- (void)appBecameActive {
+    [self note:@"app active"];
+    [self restartLocationUpdates];
+}
+- (void)appWillResign {
+    [self note:@"app inactive"];
 }
 
 - (NSString*)documentsPath {
