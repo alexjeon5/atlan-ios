@@ -19,6 +19,11 @@ include(CTest)
 if(ANDROID)
   # Every static library ends up in the app's shared library (platform/android).
   set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  # The Release library is optimised as a whole (ThinLTO), like the iOS app.
+  if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_compile_options(-flto=thin)
+    add_link_options(-flto=thin)
+  endif()
 endif()
 
 if(ATLAN_SANITIZERS)

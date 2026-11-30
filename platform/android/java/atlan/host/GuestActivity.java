@@ -63,19 +63,21 @@ public abstract class GuestActivity extends Activity implements SurfaceHolder.Ca
         return true;
     }
 
-    // Input bindings text (shell/input.hpp): DATA_ROOT/input.cfg, else the APK's assets/input.cfg, else none.
+    // Input bindings text (shell/input.hpp): the APK's assets/input.cfg (as new as the app itself), else
+    // DATA_ROOT/input.cfg, else none.
     protected String inputBindings(String root) {
-        byte[] data = readFile(new File(root, "input.cfg"));
-        if (data == null) data = readAsset("input.cfg");
+        byte[] data = readAsset("input.cfg");
+        if (data == null) data = readFile(new File(root, "input.cfg"));
         return data == null ? "" : new String(data, java.nio.charset.StandardCharsets.UTF_8);
     }
 
-    // Native replacement signature file: DATA_ROOT/native.sig, else the APK's assets/native.sig, else none.
+    // Native replacement signature file: the APK's assets/native.sig, else DATA_ROOT/native.sig, else none.
     protected String nativeSignatures(String root) {
-        File file = new File(root, "native.sig");
-        if (file.isFile()) return file.getPath();
         byte[] data = readAsset("native.sig");
-        if (data == null) return "";
+        if (data == null) {
+            File file = new File(root, "native.sig");
+            return file.isFile() ? file.getPath() : "";
+        }
         File copy = new File(getFilesDir(), "native.sig");
         try (OutputStream out = new FileOutputStream(copy)) {
             out.write(data);

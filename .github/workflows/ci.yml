@@ -73,8 +73,11 @@ jobs:
           if [ -z "$GH_TOKEN" ]; then echo "no token: the private repository packages on its own schedule"; exit 0; fi
           gh api repos/${{ github.repository_owner }}/atlan-ios-build/dispatches -f event_type=public-ipa -f "client_payload[commit]=${GITHUB_SHA}" || echo "wake-up failed; the private repository's fallback will package"
   android-build:
-    # Compiles the arm64-v8a APK of the Android host (no app data or local files go in); it is not uploaded.
+    # Compiles the arm64-v8a APK of the Android host (no app data or local files go in). The main build's APK is
+    # also an asset of the release `ipa-latest`, where the private packaging job fetches it.
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - run: adapters/atlan/android/build.sh --out build-android
@@ -82,6 +85,15 @@ jobs:
           apk=build-android/atlan.runtime-arm64-v8a.apk
           unzip -Z1 "$apk" | grep -qx 'lib/arm64-v8a/libatlanhost.so'
           if unzip -Z1 "$apk" | grep -E '^lib/(armeabi|x86)|\.(apk|dat|so)$' | grep -vx 'lib/arm64-v8a/libatlanhost.so'; then exit 1; fi
+      - name: Publish the APK of main (debug-signed, no local files)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view ipa-latest >/dev/null 2>&1 || gh release create ipa-latest --prerelease --title "Unsigned IPA of the latest main build" --notes "commit: ${GITHUB_SHA}" --target "$GITHUB_SHA"
+          cp build-android/atlan.runtime-arm64-v8a.apk "atlan.runtime-arm64-v8a-${GITHUB_SHA}.apk"
+          for old in $(gh release view ipa-latest --json assets --jq '.assets[].name' | grep '^atlan.runtime-arm64-v8a-.*\.apk$' || true); do gh release delete-asset ipa-latest "$old" -y; done
+          gh release upload ipa-latest "atlan.runtime-arm64-v8a-${GITHUB_SHA}.apk" --clobber
   macos-universal:
     # Not needed for the iOS IPA; only on a manual run, so a push does not hold a macOS runner for it.
     if: github.event_name == 'workflow_dispatch'

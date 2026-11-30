@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "shell/sha256.hpp"
+// The ARMv8 SHA-2 instructions: always where the compiler targets them (arm64 Apple devices), and on other arm64
+// Linux and Android hosts when the kernel says the CPU has them.
 #if defined(__ARM_FEATURE_SHA2)
 #include <arm_neon.h>
+#define ATLAN_SHA2_ALWAYS 1
+#elif defined(__aarch64__) && defined(__linux__) && defined(__clang__)
+#include <arm_neon.h>
+#include <sys/auxv.h>
+#define ATLAN_SHA2_WHEN_PRESENT 1
 #endif
 
 namespace atlan::shell {
@@ -20,9 +27,13 @@ constexpr std::array<std::uint32_t, 64> k{
 Sha256::Sha256() noexcept
     : state_{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19} {}
 
-#if defined(__ARM_FEATURE_SHA2)
-// The ARMv8 SHA-2 instructions (every arm64 Apple device has them): four rounds per step.
-void Sha256::block(const std::uint8_t* p) noexcept {
+#if defined(ATLAN_SHA2_ALWAYS) || defined(ATLAN_SHA2_WHEN_PRESENT)
+namespace {
+// Four rounds per step.
+#if defined(ATLAN_SHA2_WHEN_PRESENT)
+__attribute__((target("sha2")))
+#endif
+void sha2_block(std::array<std::uint32_t, 8>& state_, const std::uint8_t* p) noexcept {
     uint32x4_t abcd = vld1q_u32(state_.data()), efgh = vld1q_u32(state_.data() + 4);
     const uint32x4_t abcd_in = abcd, efgh_in = efgh;
     std::array<uint32x4_t, 4> w{vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p))), vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16))),
@@ -38,11 +49,12 @@ void Sha256::block(const std::uint8_t* p) noexcept {
     vst1q_u32(state_.data(), vaddq_u32(abcd, abcd_in));
     vst1q_u32(state_.data() + 4, vaddq_u32(efgh, efgh_in));
 }
-#else
+}
+#endif
+#if !defined(ATLAN_SHA2_ALWAYS)
 namespace {
 constexpr std::uint32_t rotr(std::uint32_t x, unsigned n) noexcept { return (x >> n) | (x << (32 - n)); }
-}
-void Sha256::block(const std::uint8_t* p) noexcept {
+void scalar_block(std::array<std::uint32_t, 8>& state_, const std::uint8_t* p) noexcept {
     std::array<std::uint32_t, 64> w{};
     for (unsigned i = 0; i < 16; ++i)
         w[i] = std::uint32_t{p[4 * i]} << 24 | std::uint32_t{p[4 * i + 1]} << 16 | std::uint32_t{p[4 * i + 2]} << 8 | p[4 * i + 3];
@@ -60,7 +72,20 @@ void Sha256::block(const std::uint8_t* p) noexcept {
     state_[0] += a; state_[1] += b; state_[2] += c; state_[3] += d;
     state_[4] += e; state_[5] += f; state_[6] += g; state_[7] += h;
 }
+}
 #endif
+
+void Sha256::block(const std::uint8_t* p) noexcept {
+#if defined(ATLAN_SHA2_ALWAYS)
+    sha2_block(state_, p);
+#elif defined(ATLAN_SHA2_WHEN_PRESENT)
+    static const bool present = (getauxval(AT_HWCAP) & (1UL << 6)) != 0;  // HWCAP_SHA2
+    if (present) sha2_block(state_, p);
+    else scalar_block(state_, p);
+#else
+    scalar_block(state_, p);
+#endif
+}
 
 void Sha256::update(std::span<const std::byte> data) noexcept {
     length_ += data.size();

@@ -69,3 +69,10 @@ adb logcat -s atlan                                            # 로그
 - 백그라운드 위치(포그라운드 서비스). 앱이 뒤로 가면 Android가 위치 갱신을 줄인다.
 - 뒤로 간 동안에도 게스트는 계속 프레임을 그린다(표시만 하지 않는다). 배터리를 위해 멈출지는 기기에서 확인한 뒤 정한다.
 - 원본의 NMEA 수신(`OnNmeaMessageListener`) 대신 위치 값으로 만든 문장을 쓴다(iOS와 같음).
+
+## 앱에 든 파일과 빌드 (2026-11-30)
+
+- `native.sig`와 `input.cfg`는 APK의 `assets/`에 든 것을 먼저 쓰고, 없으면 데이터 폴더의 것을 쓴다(iOS와 같은 순서). 공개 빌드에는 두 파일이 없다.
+- Release 라이브러리는 ThinLTO로 빌드한다. 게스트 라이브러리의 SHA-256은 CPU에 SHA-2 명령이 있으면(`getauxval`) 그 명령을 쓴다.
+- main의 `android-build`는 APK(디버그 키 서명, 로컬 파일 없음)를 릴리스 `ipa-latest`의 자산으로도 올린다. 비공개 저장소 `atlan-ios-build`가 그것을 받아 두 파일을 `assets/`에 넣고 자기 키로 다시 서명해 IPA와 함께 올린다.
+- 인터프리터와 네이티브 대체는 iOS와 같은 코드다. Android 기기에서의 속도는 재지 않았다.
