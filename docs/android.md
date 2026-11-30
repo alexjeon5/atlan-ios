@@ -76,3 +76,4 @@ adb logcat -s atlan                                            # 로그
 - Release 라이브러리는 ThinLTO로 빌드한다. 게스트 라이브러리의 SHA-256은 CPU에 SHA-2 명령이 있으면(`getauxval`) 그 명령을 쓴다.
 - main의 `android-build`는 APK(디버그 키 서명, 로컬 파일 없음)를 릴리스 `ipa-latest`의 자산으로도 올린다. 비공개 저장소 `atlan-ios-build`가 그것을 받아 두 파일을 `assets/`에 넣고 자기 키로 다시 서명해 IPA와 함께 올린다.
 - 인터프리터와 네이티브 대체는 iOS와 같은 코드다. Android 기기에서의 속도는 재지 않았다.
+- 공개 빌드의 아이콘은 저장소가 그린 자리표시 그림(`res/drawable-*/app_icon.png`, 다섯 밀도)이다. 비공개 패키징이 같은 이름의 파일을 사용자의 원본 앱 아이콘으로 바꿔 넣는다(리소스 표는 경로만 가리키므로 파일만 바꾸면 된다).
