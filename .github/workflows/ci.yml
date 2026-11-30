@@ -71,7 +71,7 @@ jobs:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         run: |
           if [ -z "$GH_TOKEN" ]; then echo "no token: the private repository packages on its own schedule"; exit 0; fi
-          gh api repos/${{ github.repository_owner }}/atlan-ios-private/dispatches -f event_type=public-ipa -f "client_payload[commit]=${GITHUB_SHA}" || echo "wake-up failed; the private repository's fallback will package"
+          gh api repos/${{ github.repository_owner }}/atlan-ios-build/dispatches -f event_type=public-ipa -f "client_payload[commit]=${GITHUB_SHA}" || echo "wake-up failed; the private repository's fallback will package"
   android-build:
     # Compiles the arm64-v8a APK of the Android host (no app data or local files go in); it is not uploaded.
     runs-on: ubuntu-24.04

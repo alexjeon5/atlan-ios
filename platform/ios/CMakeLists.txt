@@ -17,8 +17,8 @@ set(ATLAN_LAUNCHER_FONTS
   ../../adapters/atlan/ios/fonts/Barlow-SemiBold.ttf
   ../../adapters/atlan/ios/fonts/NotoSansKR-Hangul.ttf)
 # A build that carries the user's own files (a local Mac or a private repository's CI; never a public artifact):
-# -DATLAN_IOS_APP_FILES=FOLDER copies FOLDER's native.sig and input.cfg into the app, which uses them unless Documents
-# has its own, and its icon PNGs (the names tools/inject_app_icon.py lists) with the Info.plist keys for them.
+# -DATLAN_IOS_APP_FILES=FOLDER copies FOLDER's native.sig and input.cfg into the app, which uses them in place of
+# the ones in Documents, and its icon PNGs (the names tools/inject_app_icon.py lists) with the Info.plist keys for them.
 set(ATLAN_IOS_APP_FILES "" CACHE PATH "Folder with native.sig, input.cfg and icon PNGs to build into the app")
 set(ATLAN_APP_FILES)
 set(ATLAN_IOS_ICON_PLIST "")
