@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "atlan/gles.hpp"
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -12,7 +13,8 @@
 namespace atlan::shell {
 // Passes every call on to `inner` and hashes each call of a frame, so the interactive loop can tell a frame that
 // drew what the frame before it drew: the same calls, of which at most `changed_calls_allowed` differ (a small
-// animation such as a turning 3D landmark or a clock, which then moves at the slower still rate). Object names and
+// animation such as a turning 3D landmark or a clock, which then moves at the slower still rate), or the same calls
+// but for a few that one of the two frames has and the other has not (a marker that blinks). Object names and
 // client pointers are not hashed as such: a guest that makes a new texture or buffer each frame with the same
 // contents, or draws from a client array at a new heap address, still draws the same picture. A texture or buffer is hashed by what was last
 // uploaded to it (and its parameters), and a client-array pointer not at all (the draw call carries its data).
@@ -27,6 +29,7 @@ public:
                 for (std::size_t i = 0; i < calls_.size() && changed <= changed_calls_allowed; ++i) changed += calls_[i] != previous_[i];
                 same_ = changed <= changed_calls_allowed;
             }
+            if (frames_ > 0 && !same_) same_ = nearly_same_calls();
             previous_.swap(calls_);
             calls_.clear();
             ++frames_;
@@ -39,6 +42,29 @@ public:
     [[nodiscard]] bool last_frame_same() const noexcept { return same_; }
 
 private:
+    // A small element that comes and goes (a blinking marker: one or two draws with their state calls) shifts every
+    // call after it, so the two frames are also compared as sets: the same when at most `calls_apart_allowed` calls
+    // are in one frame and not in the other, and no more of them than the usual allowance are changed calls rather
+    // than added or removed ones. A map that moves changes a matrix in hundreds of draws.
+    static constexpr std::size_t calls_apart_allowed = 64;
+    [[nodiscard]] bool nearly_same_calls() {
+        const std::size_t larger = std::max(calls_.size(), previous_.size()), smaller = std::min(calls_.size(), previous_.size());
+        if (larger - smaller > calls_apart_allowed) return false;
+        sorted_now_ = calls_;
+        sorted_before_ = previous_;
+        std::sort(sorted_now_.begin(), sorted_now_.end());
+        std::sort(sorted_before_.begin(), sorted_before_.end());
+        std::size_t apart = 0, i = 0, k = 0;
+        while (i < sorted_now_.size() && k < sorted_before_.size() && apart <= calls_apart_allowed) {
+            if (sorted_now_[i] == sorted_before_[k]) { ++i; ++k; }
+            else if (sorted_now_[i] < sorted_before_[k]) { ++i; ++apart; }
+            else { ++k; ++apart; }
+        }
+        apart += (sorted_now_.size() - i) + (sorted_before_.size() - k);
+        // Beyond the calls that came or went, no more may differ than between two frames of the same length.
+        return apart <= calls_apart_allowed && apart - (larger - smaller) <= 2 * changed_calls_allowed;
+    }
+    std::vector<std::uint64_t> sorted_now_, sorted_before_;
     static constexpr std::uint64_t basis = 0xcbf29ce484222325ULL;
     static constexpr std::size_t changed_calls_allowed = 16;
     static constexpr std::uint32_t element_buffer = 0x8893, texture0 = 0x84C0;

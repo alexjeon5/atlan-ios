@@ -599,7 +599,17 @@ void frame_hash() {
     for (int i = 0; i < 20; ++i) frame(40 + i, 0x4000, pixels, 1.0f + static_cast<float>(i));
     check(swap(), "the same twenty draws again are the same frame");
     for (int i = 0; i < 19; ++i) frame(80 + i, 0x4000, pixels, 1.0f + static_cast<float>(i));
-    check(!swap(), "a different number of calls is a different frame");
+    check(swap(), "one draw less (a marker that blinks off) is still the same frame");
+    for (int i = 0; i < 21; ++i) frame(120 + i, 0x4000, pixels, 1.0f + static_cast<float>(i == 20 ? 3 : i < 3 ? i : i - 1 + (i > 3)));
+    check(swap(), "two draws more in the middle shift the rest and are still the same frame");
+    for (int i = 0; i < 8; ++i) frame(160 + i, 0x4000, pixels, 1.0f + static_cast<float>(i));
+    check(!swap(), "many draws less are a different frame");
+    for (int i = 0; i < 20; ++i) frame(180 + i, 0x4000, pixels, 1.0f + static_cast<float>(i));
+    check(!swap(), "many draws more are a different frame");
+    for (int i = 0; i < 20; ++i) frame(210 + i, 0x4000, pixels, 50.0f + static_cast<float>(i));
+    check(!swap(), "the same number of draws, all moved, is a different frame");
+    for (int i = 0; i < 21; ++i) frame(240 + i, 0x4000, pixels, 80.0f + static_cast<float>(i));
+    check(!swap(), "one draw more with all the others moved is a different frame");
 }
 
 int main() {
