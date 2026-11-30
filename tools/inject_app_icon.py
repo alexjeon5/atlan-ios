@@ -9,7 +9,7 @@ CFBundleIcons / CFBundleIcons~ipad in the app's Info.plist (no asset catalog nee
 usage: inject_app_icon.py IN.ipa ICON [--file FILE]... [-o OUT.ipa]
 
 --file adds a file to the app under its own name (native.sig, input.cfg: the app uses the
-ones it carries unless Documents has its own). ICON may be "-" to add files only.
+ones it carries before the ones in Documents). ICON may be "-" to add files only.
 
 ICON is either a folder holding the PNGs named in ICON_FILES, or one square PNG
 (at least 180x180, 1024x1024 is best) that is scaled to every size; scaling needs

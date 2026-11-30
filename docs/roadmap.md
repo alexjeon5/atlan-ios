@@ -89,10 +89,10 @@
 지금은 GitHub Actions(macOS·iOS 빌드)를 무료로 쓰려고 공개 저장소 하나에서 개발한다. 분리가 끝나면 다음 구조로 옮긴다.
 
 - 범용 엔진은 공개 저장소에 남기고, 앱 어댑터는 비공개 저장소에서 엔진을 서브모듈이나 패키지로 가져와 빌드한다.
-- 지금 사용자가 기기 Documents에 따로 넣는 앱별 파일(예: 네이티브 대체용 시그니처 파일, 입력 바인딩)은 비공개 저장소의 CI가 IPA 번들에 함께 넣는다. 앱은 번들에 든 파일을 기본값으로 쓰고, Documents에 같은 파일이 있으면 그쪽을 우선한다.
+- 지금 사용자가 기기 Documents에 따로 넣는 앱별 파일(예: 네이티브 대체용 시그니처 파일, 입력 바인딩)은 비공개 저장소의 CI가 IPA 번들에 함께 넣는다. 앱은 번들에 든 파일을 먼저 쓰고, 번들에 없을 때만 Documents의 파일을 쓴다.
 - 비공개 저장소의 macOS 러너는 분당 사용량이 10배로 계산된다. iOS 빌드만 돌리고, 엔진 테스트는 공개 저장소에서 돌린다.
 - 원본 바이너리에서 얻은 데이터를 담은 IPA는 개인 사용 전용이다. 공개 릴리스·아티팩트로 올리지 않는다. 엔진이 GPL-2.0-or-later 출처라서, 다른 사람에게 배포하면 그 IPA의 소스 공개 의무도 따라온다.
-- 준비된 것(2026-11-30): 앱은 `native.sig`·`input.cfg`를 Documents에 없으면 번들에서 읽고, `-DATLAN_IOS_APP_FILES=폴더`나 `tools/inject_app_icon.py --file`로 파일과 아이콘을 넣은 IPA를 만들 수 있다([iOS](ios.md)). 저장소 분리 자체는 아직이다.
+- 준비된 것(2026-11-30): 앱은 `native.sig`·`input.cfg`를 번들에 있으면 번들에서, 없으면 Documents에서 읽고, `-DATLAN_IOS_APP_FILES=폴더`나 `tools/inject_app_icon.py --file`로 파일과 아이콘을 넣은 IPA를 만들 수 있다([iOS](ios.md)). 저장소 분리 자체는 아직이다.
 - 그때까지는 지금처럼 앱별 파일을 기기에 따로 넣거나, 로컬에서 위 방법으로 개인용 IPA를 만든다.
 - 아틀란 전용 런처(Atlan iOS Launcher, 홈 화면 이름 "Atlan")는 `adapters/atlan/ios/`에 있다. 첫 실행(ATLAN 폴더 넣기·선택, 자동 시작 묻기), 시작 화면(APP·UI·MAP·Sys 폴더와 앱 패키지를 백그라운드로 점검하고 앱·지도·안전운전 버전 표시), 설정(일반·지도 데이터·버전 정보·개발자)을 담는다. 문구는 `launcher_text.h`, 색과 크기는 `launcher_style.*`에 모아 둬서 시안이 바뀌어도 그 두 파일과 화면 조립부만 고치면 된다. 버전 읽기와 폴더 점검은 `adapters/atlan/data_status.*`(C++, 테스트 있음).
 - 앱 화면 오른쪽 아래의 홈 버튼(`SendMsgFromAtlan` 5번)은 어댑터가 `AtlanAdapter::Config::on_home`으로 넘기고, iOS 셸은 그때 런처를 게스트 위에 띄운다(게스트는 아래에서 계속 돈다). 노치 쪽 여백(`platform/ios/main.mm`의 `notchInsets`)은 런처 설정에서 켜고 끈다.

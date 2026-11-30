@@ -27,6 +27,8 @@ jobs:
         run: if [ -x build/metal-render-tests ]; then ./build/metal-render-tests; fi
   ios-build:
     runs-on: macos-26
+    permissions:
+      contents: write  # the main build's IPA also goes to the release `ipa-latest`
     steps:
       - uses: actions/checkout@v4
       - run: >-
@@ -51,6 +53,25 @@ jobs:
           name: atlan-runtime-ios-unsigned
           path: out/AtlanRuntime-unsigned.ipa
           if-no-files-found: error
+      # The main build is also kept as a release asset: an artifact needs a login to download and expires, and the
+      # packaging job of the private repository (which adds the user's own files) fetches it from here.
+      - name: Publish the unsigned IPA of main
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="commit: ${GITHUB_SHA}
+          built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          gh release view ipa-latest >/dev/null 2>&1 || gh release create ipa-latest --prerelease --title "Unsigned IPA of the latest main build" --notes "$notes" --target "$GITHUB_SHA"
+          gh release upload ipa-latest out/AtlanRuntime-unsigned.ipa --clobber
+          gh release edit ipa-latest --notes "$notes"
+      - name: Wake the private packaging job (only with the PRIVATE_REPO_TOKEN secret)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "no token: the private repository packages on its own schedule"; exit 0; fi
+          gh api repos/${{ github.repository_owner }}/atlan-ios-build/dispatches -f event_type=public-ipa -f "client_payload[commit]=${GITHUB_SHA}" || echo "wake-up failed; the private repository's fallback will package"
   android-build:
     # Compiles the arm64-v8a APK of the Android host (no app data or local files go in); it is not uploaded.
     runs-on: ubuntu-24.04

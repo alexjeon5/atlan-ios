@@ -56,13 +56,11 @@
     BOOL _stopped;                             // a run stopped by itself; the app has to be opened again
 }
 
-// A file the user may put next to the map data: the one in Documents, else the one the app was built with (a build
-// that carries its own, docs/ios.md), else the Documents path, where it is then reported missing.
+// A file that belongs to the app build: the one the app carries (a build that brings its own, docs/ios.md), which
+// is as new as the app itself; without one, the file in Documents, where a missing one is then reported.
 - (NSString*)appFilePath:(NSString*)name {
-    NSString* own = [self.documentsPath stringByAppendingPathComponent:name];
-    if ([NSFileManager.defaultManager fileExistsAtPath:own]) return own;
     NSString* built = [NSBundle.mainBundle pathForResource:name ofType:nil];
-    return built ?: own;
+    return built ?: [self.documentsPath stringByAppendingPathComponent:name];
 }
 // Bindings from host input to the guest's native methods: input.cfg (format in shell/input.hpp).
 - (NSString*)inputBindingsPath {
