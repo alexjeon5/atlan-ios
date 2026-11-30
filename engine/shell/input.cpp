@@ -383,11 +383,32 @@ double metres_between(double lat_a, double lon_a, double lat_b, double lon_b) {
 
 LocationFix LocationHold::settle(const LocationFix& fix) {
     if (!(fix.accuracy_m >= 0)) return fix;  // a lost fix says nothing about standing
-    const double v = fix.speed_mps;
+    // Speed and direction over the last few seconds, from the positions as they came.
+    double estimate = -1, bearing = -1, moved = 0;
+    for (std::size_t i = 0; i < past_count_; ++i) {
+        const auto& past = past_[i];
+        if (fix.time_ms < past.time_ms + window_min_ms || fix.time_ms > past.time_ms + window_max_ms) continue;
+        constexpr double pi = 3.14159265358979323846;
+        const double metres = metres_between(past.latitude, past.longitude, fix.latitude, fix.longitude);
+        moved = metres;
+        estimate = metres / (static_cast<double>(fix.time_ms - past.time_ms) / 1000.0);
+        if (metres >= std::max(bearing_m, fix.accuracy_m)) {
+            const double north = fix.latitude - past.latitude;
+            const double east = (fix.longitude - past.longitude) * std::cos(fix.latitude * pi / 180.0);
+            bearing = std::fmod(std::atan2(east, north) * 180.0 / pi + 360.0, 360.0);
+        }
+        break;  // the oldest one inside the window
+    }
+    if (past_count_ == past_.size()) { std::copy(past_.begin() + 1, past_.end(), past_.begin()); --past_count_; }
+    past_[past_count_++] = {fix.latitude, fix.longitude, fix.time_ms};
+
+    const bool reported = fix.speed_mps >= 0;
+    // Moving, by the positions alone: further than the positions' own error could put it, and fast enough.
+    const bool estimated = !reported && estimate >= estimate_moving_mps && moved >= std::max(bearing_m, fix.accuracy_m);
+    const double v = reported ? fix.speed_mps : estimated ? estimate : -1.0;
     const bool known = v >= 0;
-    const bool standing = known && (v < standing_mps || (v < doubtful_mps && fix.speed_accuracy_mps >= 0 && v <= fix.speed_accuracy_mps));
-    const bool trusted = fix.course_deg >= 0 && v >= course_mps && !standing &&
-                         (fix.course_accuracy_deg < 0 || fix.course_accuracy_deg <= course_trust_deg);
+    const bool standing = reported ? (v < standing_mps || (v < doubtful_mps && fix.speed_accuracy_mps >= 0 && v <= fix.speed_accuracy_mps))
+                                   : (estimate >= 0 && !estimated);
     const double away = holding_ ? metres_between(latitude_, longitude_, fix.latitude, fix.longitude) : 0;
     if (standing) {
         if (!holding_ || away > std::max(creep_m, 1.5 * fix.accuracy_m)) { latitude_ = fix.latitude; longitude_ = fix.longitude; }
@@ -397,16 +418,22 @@ LocationFix LocationHold::settle(const LocationFix& fix) {
         if (holding_ && away > std::max(leave_m, 2.0 * fix.accuracy_m)) holding_ = false;
         moving_fixes_ = 0;
     } else if (holding_) {
-        if (v >= doubtful_mps || ++moving_fixes_ >= 2) holding_ = false;
+        if (estimated) { if (away > std::max(estimate_leave_m, fix.accuracy_m)) holding_ = false; }
+        else if (v >= doubtful_mps || ++moving_fixes_ >= 2) holding_ = false;
     }
     if (!holding_) moving_fixes_ = 0;
     LocationFix out = fix;
     if (holding_) {
         out.latitude = latitude_;
         out.longitude = longitude_;
-        if (known) out.speed_mps = 0;
+        if (reported || standing) out.speed_mps = 0;
+    } else if (estimated) {
+        out.speed_mps = v;
     }
-    if (trusted && !holding_) course_ = fix.course_deg;
+    const bool moving = known && !standing && !holding_ && v >= course_mps;
+    const bool trusted = moving && fix.course_deg >= 0 && (fix.course_accuracy_deg < 0 || fix.course_accuracy_deg <= course_trust_deg);
+    if (trusted) course_ = fix.course_deg;
+    else if (moving && fix.course_deg < 0 && bearing >= 0) out.course_deg = course_ = bearing;
     else if (course_ >= 0) out.course_deg = course_;
     return out;
 }

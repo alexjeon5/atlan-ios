@@ -43,6 +43,7 @@
     std::atomic<std::uint64_t> _guestSurface;  // (width << 32) | height from the guest's setSurfaces; 0 until reported
     std::vector<UITouch*> _fingers;            // slot index = pointer id; nil when free
     CLLocationManager* _location;
+    NSString* _locationFailure;                // the last failure written to the log
     int _locationSource;                       // 0 not started, -1 starting, 1 the device (CoreLocation), 2 the pinned position
     NSTimer* _pinTimer;                        // repeats the pinned position like a GPS receiver while it is used
     NSString* _pinnedAt;                       // the pinned position last logged
@@ -308,11 +309,14 @@
 - (void)locationManager:(CLLocationManager*)manager didFailWithError:(NSError*)error {
     if (error.code == kCLErrorLocationUnknown) return;
     const CLAuthorizationStatus status = manager.authorizationStatus;
-    [self note:[NSString stringWithFormat:@"location failed: %@ code %ld, authorization %d, app state %ld", error.domain,
-                                          (long)error.code, (int)status, (long)UIApplication.sharedApplication.applicationState]];
-    // "Denied" while the app is still allowed: the service stopped the updates; ask for them again shortly.
+    const UIApplicationState state = UIApplication.sharedApplication.applicationState;
+    NSString* line = [NSString stringWithFormat:@"location failed: %@ code %ld, authorization %d, app state %ld", error.domain,
+                                                (long)error.code, (int)status, (long)state];
+    if (![line isEqualToString:_locationFailure]) { _locationFailure = line; [self note:line]; }  // once per kind until the app is active again
+    // "Denied" while the app is in front and still allowed: the service stopped the updates; ask for them again
+    // shortly. In the background an app allowed "while in use" gets none: appBecameActive asks again.
     const bool allowed = status == kCLAuthorizationStatusAuthorizedWhenInUse || status == kCLAuthorizationStatusAuthorizedAlways;
-    if (error.code == kCLErrorDenied && allowed && _locationSource == 1) {
+    if (error.code == kCLErrorDenied && allowed && _locationSource == 1 && state == UIApplicationStateActive) {
         __weak ShellViewController* weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [weakSelf restartLocationUpdates]; });
     }
@@ -326,6 +330,7 @@
 }
 - (void)appBecameActive {
     [self note:@"app active"];
+    _locationFailure = nil;
     [self restartLocationUpdates];
 }
 - (void)appWillResign {

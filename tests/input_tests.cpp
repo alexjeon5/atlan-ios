@@ -299,6 +299,38 @@ void location_hold() {
     check(fresh.settle(at(0, 0, 123)).course_deg == 123, "without a trusted course the fix keeps its own");
 }
 
+void location_hold_without_speed() {
+    // One fix a second; `north_m` along a meridian. Fixes without a speed, as a location service sends them in stretches.
+    const auto at = [](double north_m, double speed, double course, std::uint64_t second, double accuracy = 10) {
+        return LocationFix{37.5 + north_m / 111320.0, 127.0, 0, speed, course, accuracy, 1000 * second};
+    };
+    LocationHold hold;
+    LocationFix out;
+    // Driving north at 8 m/s, no speed reported, a course reported: after a few fixes the speed is estimated.
+    for (std::uint64_t s = 0; s < 6; ++s) out = hold.settle(at(8.0 * static_cast<double>(s), -1, 3, s));
+    check(!hold.holding() && std::fabs(out.speed_mps - 8) < 0.1 && out.course_deg == 3, "a moving fix without speed gets the speed of the positions");
+    // Neither speed nor course: the course is the direction moved.
+    LocationHold bare;
+    for (std::uint64_t s = 0; s < 6; ++s) out = bare.settle(at(8.0 * static_cast<double>(s), -1, -1, s));
+    check(std::fabs(out.speed_mps - 8) < 0.1 && (out.course_deg < 0.5 || out.course_deg > 359.5), "and the direction moved as its course");
+    // The first fix has nothing to compare with.
+    LocationHold first;
+    check(first.settle(at(0, -1, -1, 0)).speed_mps < 0 && !first.holding(), "the first fix without speed says nothing");
+    // Standing without a speed: positions that wander inside their own error are a standing vehicle.
+    for (std::uint64_t s = 6; s < 12; ++s) out = hold.settle(at(40.0 + (s % 2 ? 4.0 : -3.0), -1, -1, s));
+    check(hold.holding() && out.speed_mps == 0 && (out.course_deg < 5 || out.course_deg > 355), "wandering fixes without speed are held, facing the way driven");
+    const double held_at = out.latitude;
+    out = hold.settle(at(49, -1, -1, 12));
+    check(hold.holding() && out.latitude == held_at, "a jump inside the error does not end the hold");
+    // Driving off without a speed: the hold ends once the position has clearly left it.
+    for (std::uint64_t s = 13; s < 19; ++s) out = hold.settle(at(40.0 + 8.0 * static_cast<double>(s - 12), -1, -1, s));
+    check(!hold.holding() && std::fabs(out.speed_mps - 8) < 0.1, "moving off without speed ends the hold");
+    // A poor fix needs to move further than its error before it counts as moving.
+    LocationHold poor;
+    for (std::uint64_t s = 0; s < 6; ++s) out = poor.settle(at(3.0 * static_cast<double>(s), -1, -1, s, 40));
+    check(poor.holding(), "12 m in 4 s is inside a 40 m error: standing");
+}
+
 void steady_drive() {
     SteadyDrive drive;
     const auto fix = [](double speed, double course, std::uint64_t time_ms) { return LocationFix{37.5, 127.0, 0, speed, course, 8, time_ms}; };
@@ -437,6 +469,7 @@ int main() {
     steady_drive();
     queue_wait();
     location_hold();
+    location_hold_without_speed();
     location_watch();
         delivery();
         std::cout << "input tests passed: " << checks << " checks\n";

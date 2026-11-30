@@ -105,17 +105,28 @@ private:
 // - a fix without a speed keeps a hold until it lies further than `leave_m` (or twice the accuracy) from it;
 // - a moving fix ends the hold at once when it is faster than `doubtful_mps`, otherwise on the second in a row;
 // - a course is trusted from `course_mps` on, when its accuracy is unknown or within `course_trust_deg`; any other
-//   course is replaced by the last trusted one.
+//   course is replaced by the last trusted one;
+// - a fix without a speed (a location service leaves it out for long stretches while the vehicle drives) gets one
+//   from the distance to the fix `window_min_ms`..`window_max_ms` before it: when that distance is at least
+//   `bearing_m` and the fix's accuracy, and the speed at least `estimate_moving_mps`, it is a moving fix with that
+//   speed (the guest would otherwise see a standing vehicle and drop the fix) and its missing course is the
+//   direction moved; otherwise it is a standing fix. Without an earlier fix to compare it says nothing, as before.
+//   An estimate ends a hold only once the position has left it by `estimate_leave_m` (or the accuracy).
 class LocationHold {
 public:
     static constexpr double standing_mps = 1.0, doubtful_mps = 2.5, course_mps = 2.0, course_trust_deg = 30.0;
     static constexpr double creep_m = 20.0, leave_m = 30.0;
+    static constexpr double estimate_moving_mps = 2.0, estimate_leave_m = 15.0, bearing_m = 10.0;
+    static constexpr std::uint64_t window_min_ms = 1500, window_max_ms = 4500;
     [[nodiscard]] LocationFix settle(const LocationFix& fix);
     [[nodiscard]] bool holding() const noexcept { return holding_; }
 private:
     bool holding_{};
     double latitude_{}, longitude_{}, course_{-1};
     unsigned moving_fixes_{};
+    struct Past { double latitude{}, longitude{}; std::uint64_t time_ms{}; };
+    std::array<Past, 6> past_{};  // the latest fixes as they came, oldest first
+    std::size_t past_count_{};
 };
 
 // Tells a steady drive (straight, even speed) from one where the picture has to keep up: after `steps` fixes in a row
