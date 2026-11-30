@@ -124,8 +124,11 @@ MarginGlBackend::Edges MarginGlBackend::backdrop_edges(const GlCall& draw) {
     if (over - under >= 1.0F) {
         Edges picture;
         picture.widen = left && right;
-        picture.mirror_left = left && !right && high - low >= 2.0F / 3;  // at least a third of the width
-        picture.mirror_right = right && !left && high - low >= 2.0F / 3;
+        EmptyEdge empty;
+        if (const auto bound = bound_textures_.find(0); bound != bound_textures_.end())
+            if (const auto known = empty_edges_.find(bound->second); known != empty_edges_.end()) empty = known->second;
+        picture.mirror_left = left && !right && high - low >= 2.0F / 3 && !empty.left;  // at least a third of the width
+        picture.mirror_right = right && !left && high - low >= 2.0F / 3 && !empty.right;
         return picture;
     }
     if (left && right) return {true, true};
@@ -303,6 +306,38 @@ GlResult MarginGlBackend::execute(const GlCall& c) {
             break;
         case GlOp::use_program: program_ = c.a[0]; break;
         case GlOp::front_face: front_face_ = c.a[0]; break;
+        case GlOp::active_texture: texture_unit_ = c.a[0] >= 0x84C0 ? c.a[0] - 0x84C0 : 0; break;  // GL_TEXTURE0
+        case GlOp::bind_texture:
+            if (c.a[0] == 0x0DE1) bound_textures_[texture_unit_] = c.a[1];  // GL_TEXTURE_2D
+            break;
+        case GlOp::delete_texture: empty_edges_.erase(c.id); break;
+        case GlOp::tex_image_2d:
+            if (c.a[0] == 0x0DE1 && c.a[1] == 0) {
+                // Level 0 of the bound texture: are its first and last columns (nearly) transparent? Read for the two
+                // layouts with alpha an interface uses: RGBA bytes and RGBA 4444 words (rows padded to 4 bytes).
+                const std::uint32_t width = c.a[3], height = c.a[4];
+                const bool bytes = c.a[6] == 0x1908 && c.a[7] == 0x1401, words = c.a[6] == 0x1908 && c.a[7] == 0x8033;
+                const std::size_t pixel = bytes ? 4 : 2, row = (width * pixel + 3) & ~std::size_t{3};
+                EmptyEdge empty;
+                if ((bytes || words) && width >= 2 && height != 0 && c.data.size() >= row * height) {
+                    const auto clear = [&](std::size_t x) {
+                        for (std::size_t y = 0; y < height; ++y) {
+                            const std::byte* p = c.data.data() + y * row + x * pixel;
+                            const unsigned alpha = bytes ? std::to_integer<unsigned>(p[3]) : (std::to_integer<unsigned>(p[0]) & 0x0FU) * 17;
+                            if (alpha >= 96) return false;  // a faint shadow or glow round a panel still counts as empty
+                        }
+                        return true;
+                    };
+                    empty.left = clear(0);
+                    empty.right = clear(width - 1);
+                }
+                const auto bound = bound_textures_.find(texture_unit_);
+                if (bound != bound_textures_.end()) {
+                    if (empty.left || empty.right) empty_edges_[bound->second] = empty;
+                    else empty_edges_.erase(bound->second);
+                }
+            }
+            break;
         case GlOp::bind_buffer:
             if (c.a[0] == 0x8892) array_buffer_ = c.a[1];  // GL_ARRAY_BUFFER
             break;

@@ -20,7 +20,8 @@ namespace atlan {
 // picture half the screen high or more would show its edge as a column of streaks that way. One over the whole
 // width (a menu's background) is instead drawn once over margins and surface together, a little wider than the
 // guest meant it, while what the guest puts on it (buttons, text) stays in place; one from a single side (a
-// junction view beside the map) is continued into that margin by its reflection.
+// junction view beside the map) is continued into that margin by its reflection, unless its texture's column on
+// that side is transparent (a framed panel over the map, which would be doubled).
 // That needs the draw's positions, so the app names its position attribute and the matrix that takes it to clip
 // space (set_scene_names); a panel that only touches one edge is left alone.
 //
@@ -61,6 +62,12 @@ private:
     std::int32_t grow_left_{}, grow_right_{};  // margin columns the current viewport is widened by
     std::uint32_t program_{};
     std::uint32_t front_face_{0x0901};  // the guest's glFrontFace (counter-clockwise by default)
+    // Textures whose outermost column is empty or faint (a panel drawn with a transparent frame or a soft shadow): a picture using
+    // one is not reflected into the margin, where it would show as a second strip of the panel.
+    struct EmptyEdge { bool left{}, right{}; };
+    std::map<std::uint32_t, EmptyEdge> empty_edges_;           // texture -> its transparent sides
+    std::uint32_t texture_unit_{};                             // active unit, 0-based
+    std::map<std::uint32_t, std::uint32_t> bound_textures_;    // unit -> the 2D texture bound there
     std::set<std::uint32_t> vertex_shaders_;
     std::map<std::uint32_t, std::int32_t> locations_;          // program -> uniform location (-1: none)
     std::string position_name_, matrix_name_;

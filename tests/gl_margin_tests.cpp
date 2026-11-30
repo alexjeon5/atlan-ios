@@ -148,6 +148,22 @@ int main(int argc, char** argv) {
         check(faces.size() == 2 && faces[0].a[0] == 0x0900 && faces[1].a[0] == 0x0901, "with the front face turned for the reflected draw");
         gl.draw(5, {{0, {2, {-3, 0.8F, -0.5F, 0.8F, -3, 1.2F, -0.5F, 1.2F}}}}, 4);
         check(draws() == 13, "geometry reaching past the edge is drawn once, through the widened viewport");
+        // A framed panel: its texture's first column is empty but for a faint shadow, so it is not reflected.
+        const auto upload = [&](std::uint32_t texture, unsigned edge_alpha) {
+            gl.op(GlOp::bind_texture, {0x0DE1, texture});
+            GlCall image;
+            image.op = GlOp::tex_image_2d;
+            image.a = {0x0DE1, 0, 0x1908, 4, 2, 0, 0x1908, 0x1401};
+            image.data.assign(4 * 2 * 4, std::byte{255});
+            for (std::size_t y = 0; y < 2; ++y) image.data[y * 16 + 3] = std::byte(edge_alpha);
+            margin.execute(image);
+        };
+        upload(5, 40);
+        gl.draw(5, {{0, {2, {-1, -1, 0, -1, -1, 1, 0, 1}}}}, 4);
+        check(draws() == 14, "a tall picture whose texture has an empty left column (a framed panel) is drawn once");
+        upload(5, 255);
+        gl.draw(5, {{0, {2, {-1, -1, 0, -1, -1, 1, 0, 1}}}}, 4);
+        check(draws() == 16, "the same texture uploaded again with a solid edge is reflected");
         Recorder bare;
         MarginGlBackend plain(bare);
         Driver g2{plain};
