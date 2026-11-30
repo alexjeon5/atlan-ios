@@ -9,6 +9,7 @@
 #include <cstring>
 #include <span>
 #include <string>
+#include <utility>
 
 namespace atlan::shell::loops {
 namespace {
@@ -30,10 +31,11 @@ namespace {
 }
 [[nodiscard]] bool wraps(std::uint32_t first, std::uint64_t count) noexcept { return std::uint64_t{first} + count > (std::uint64_t{1} << 32); }
 
-// A32 LDR Rt, [Rn, #+/-imm12] or LDR Rt, [Rn, Rm]: always executed, a word, no writeback, no PC.
+// A32 LDR Rt, [Rn, #+/-imm12] or LDR Rt, [Rn, Rm], or VLDR Sd, [Rn, #+/-imm] (`rt` is then the single register):
+// always executed, a word, no writeback, no PC.
 struct Load {
     unsigned rt{}, rn{}, rm{};
-    bool by_register{}, add{true};
+    bool by_register{}, add{true}, to_single{};
     std::uint32_t offset{};
     [[nodiscard]] std::uint32_t address(const CpuState& cpu) const noexcept {
         const std::uint32_t by = by_register ? reg(cpu, rm) : offset;
@@ -45,6 +47,12 @@ struct Load {
     load.rt = encoding >> 12 & 15;
     load.rn = encoding >> 16 & 15;
     load.add = (encoding >> 23 & 1) != 0;
+    if ((encoding & 0xff300f00U) == 0xed100a00U) {
+        load.to_single = true;
+        load.rt = (encoding >> 12 & 15) << 1 | (encoding >> 22 & 1);
+        load.offset = (encoding & 0xffU) * 4;
+        return load.rn == 15 ? std::nullopt : std::optional<Load>(load);
+    }
     if ((encoding & 0xff700000U) == 0xe5100000U) {
         load.offset = encoding & 0xfffU;
     } else if ((encoding & 0xff700ff0U) == 0xe7100000U) {
@@ -67,7 +75,8 @@ ImportService loop_head(std::uint32_t encoding, Iterations iterations, bool (*fi
         iterations(cpu, call.runtime().memory, load, call.runtime().pc());
         std::uint32_t value = 0;
         if (!load32(call.runtime().memory, load.address(cpu), value)) return "a replaced loop's first load faulted";
-        cpu.registers[load.rt] = value;
+        if (load.to_single) std::memcpy(reinterpret_cast<std::byte*>(cpu.vectors.data()) + 4 * load.rt, &value, 4);
+        else cpu.registers[load.rt] = value;
         return std::nullopt;
     };
 }
@@ -233,7 +242,156 @@ void classify(CpuState& cpu, Memory& memory, const Load& head, std::uint32_t) no
     cpu.registers[class_index_r] = i;
 }
 
+// ---- index_offset_loop ----
+// for (i = r3; i < count; ++i) out[i] = in[i] + first: 16-bit vertex indices of a piece of geometry, moved up by the
+// number of vertices already in the batch. The count is the stack word the first instruction loads, `first` a
+// halfword of the batch record in r5, `in` an unaligned pointer in the record in r4, `out` is r0.
+constexpr unsigned batch_r = 5, piece_r = 4, out_indices_r = 0, index_r = 3;
+constexpr std::uint32_t first_vertex_at = 16, piece_indices_at = 0x24;
+
+void offset_indices(CpuState& cpu, Memory& memory, const Load& head, std::uint32_t) noexcept {
+    std::uint32_t count = 0, in = 0;
+    std::array<std::byte, 2> half{};
+    const std::uint32_t first_at = reg(cpu, batch_r) + first_vertex_at, in_at = reg(cpu, piece_r) + piece_indices_at;
+    if (!load32(memory, head.address(cpu), count) || !memory.read(first_at, half) || !load32(memory, in_at, in)) return;
+    const std::uint32_t first = std::to_integer<std::uint32_t>(half[0]) | std::to_integer<std::uint32_t>(half[1]) << 8;
+    const auto begin = static_cast<std::int32_t>(reg(cpu, index_r));
+    if (begin < 0 || begin >= static_cast<std::int32_t>(count)) return;
+    const std::uint64_t bytes = 2ULL * (count - static_cast<std::uint32_t>(begin));
+    const std::uint32_t out = reg(cpu, out_indices_r) + 2 * static_cast<std::uint32_t>(begin), from = in + 2 * static_cast<std::uint32_t>(begin);
+    if (wraps(out, bytes) || wraps(from, bytes) || overlap(out, bytes, from, bytes)) return;
+    // The loop reads these again on every pass: they must not be among the halfwords it writes.
+    for (const auto& [word, size] : {std::pair{head.address(cpu), 4U}, std::pair{first_at, 2U}, std::pair{in_at, 4U}})
+        if (overlap(out, bytes, word, size)) return;
+    std::uint32_t i = static_cast<std::uint32_t>(begin), last = 0;
+    const std::uint32_t out_base = reg(cpu, out_indices_r);
+    while (i < count) {
+        // As many halfwords as lie whole in the current page of both arrays; one that straddles a page goes singly.
+        const auto source = memory.page_span(in + 2 * i, MemoryAccess::read), target = memory.page_span(out_base + 2 * i, MemoryAccess::write);
+        const std::size_t whole = std::min<std::size_t>({source.size() / 2, target.size() / 2, count - i});
+        if (whole == 0) {
+            std::array<std::byte, 2> value{};
+            if (!memory.read(in + 2 * i, value)) break;
+            last = (std::to_integer<std::uint32_t>(value[0]) | std::to_integer<std::uint32_t>(value[1]) << 8) + first;
+            const std::array<std::byte, 2> sum{std::byte(last & 255U), std::byte(last >> 8 & 255U)};
+            if (!memory.write(out_base + 2 * i, sum)) break;
+            ++i;
+            continue;
+        }
+        for (std::size_t k = 0; k < whole; ++k) {
+            std::uint16_t value;
+            std::memcpy(&value, source.data() + 2 * k, 2);
+            last = std::uint32_t{value} + first;
+            const auto sum = static_cast<std::uint16_t>(last);
+            std::memcpy(target.data() + 2 * k, &sum, 2);
+        }
+        i += static_cast<std::uint32_t>(whole);
+    }
+    if (i == static_cast<std::uint32_t>(begin)) return;
+    // The scratch registers as the last pass left them.
+    std::array<std::byte, 1> top{};
+    (void)memory.read(in_at + 3, top);
+    cpu.registers[index_r] = i;
+    cpu.registers[1] = (i - 1) << 1;
+    cpu.registers[2] = last;
+    cpu.registers[6] = std::to_integer<std::uint32_t>(top[0]);
+}
+
+// ---- vertex_copy_loop ----
+// for (i = r1; i < r10; ++i): one vertex (x, y, z floats at r3) goes to the batch at r9 - 12 as x, y and a height,
+// and for one kind of piece also as a texture coordinate pair at r2. The member is the first instruction of the
+// body (a VLDR of x). The host does every pass but the last and leaves the registers at the last one's start, so
+// the guest's own last pass sets what the passes leave behind (spilled registers, scratch) and ends the loop.
+//
+// The height: z when the map is in the mode that shows heights and z > 0, else the flat value (s20); plus a step
+// for a far view, one for a road kind, and either one for an elevated class or a base step (and another for one
+// more kind). The registers and frame slots that hold those conditions and steps:
+constexpr unsigned vertex_i_r = 1, vertex_end_r = 10, vertex_in_r = 3, vertex_out_r = 9, texture_out_r = 2, map_r = 7,
+                   class_r = 11, kind_r = 6;
+constexpr unsigned flat_s = 20, base_step_s = 21, kind_step_s = 22, class_step_s = 25, scale_s = 17, origin_x_s = 19, origin_y_s = 18;
+constexpr std::uint32_t piece_at = 0xa0, road_kind_at = 0x4c;   // frame slots
+constexpr std::uint32_t textured_piece = 6, stepped_road_kind = 14, stepped_kind = 70;
+constexpr std::uint32_t heights_flag_at = 0x16, view_range_at = 0x24;  // in the map's drawing state
+// From the member: the call of the getter of the drawing state (BL), the far-view step and the range it applies
+// beyond (literals).
+constexpr std::uint32_t getter_call_after = 0x20, far_step_after = 0x280, far_range_after = 0x290;
+// The getter: LDR r3, [pc, #4]; LDR r0, [r0, r3]; BX lr; then the offset.
+constexpr std::array<std::uint32_t, 3> getter_code{0xe59f3004U, 0xe7900003U, 0xe12fff1eU};
+
+[[nodiscard]] float single(const CpuState& cpu, unsigned n) noexcept { return std::bit_cast<float>(single_bits(cpu, n)); }
+
+void copy_vertices(CpuState& cpu, Memory& memory, const Load& head, std::uint32_t at) noexcept {
+    if ((cpu.fpscr & unusual_float_modes) != 0 || head.address(cpu) != reg(cpu, vertex_in_r)) return;
+    const auto i = static_cast<std::int32_t>(reg(cpu, vertex_i_r)), end = static_cast<std::int32_t>(reg(cpu, vertex_end_r));
+    if (i < 0 || end - i < 2) return;
+    const std::uint32_t passes = static_cast<std::uint32_t>(end - i) - 1, sp = reg(cpu, 13);
+    // The drawing state, through the getter the loop calls.
+    std::uint32_t call = 0, object = 0, state = 0, state_offset = 0, piece = 0, road_kind = 0, range = 0, far_range = 0, far_bits = 0;
+    if (!load32(memory, at + getter_call_after, call) || (call & 0xff000000U) != 0xeb000000U) return;
+    const std::uint32_t getter = at + getter_call_after + 8 + static_cast<std::uint32_t>(static_cast<std::int32_t>(call << 8) >> 6);
+    for (std::uint32_t k = 0; k < 3; ++k) {
+        std::uint32_t word = 0;
+        if (!load32(memory, getter + 4 * k, word) || word != getter_code[k]) return;
+    }
+    std::array<std::byte, 1> flag{}, kind{};
+    if (!load32(memory, getter + 12, state_offset) || !load32(memory, reg(cpu, map_r), object) || !load32(memory, object + state_offset, state) ||
+        !memory.read(state + heights_flag_at, flag) || !load32(memory, state + view_range_at, range) ||
+        !load32(memory, sp + piece_at, piece) || !memory.read(piece, kind) || !load32(memory, sp + road_kind_at, road_kind) ||
+        !load32(memory, at + far_range_after, far_range) || !load32(memory, at + far_step_after, far_bits))
+        return;
+    const bool heights = std::to_integer<std::uint32_t>(flag[0]) == 1, textured = std::to_integer<std::uint32_t>(kind[0]) == textured_piece;
+    const std::uint32_t in = reg(cpu, vertex_in_r), out = reg(cpu, vertex_out_r) - 12, texture = reg(cpu, texture_out_r);
+    const std::uint64_t in_bytes = 12ULL * passes, out_bytes = 12ULL * passes, texture_bytes = textured ? 8ULL * passes : 0;
+    if (wraps(in, in_bytes) || wraps(out, out_bytes) || wraps(texture, texture_bytes)) return;
+    if (((in | out) & 3U) != 0 || (textured && (texture & 3U) != 0)) return;  // the guest's VFP loads and stores fault on these
+    // What the passes write must be apart from everything they read.
+    const std::array<std::pair<std::uint32_t, std::uint64_t>, 8> reads{{{in, in_bytes}, {reg(cpu, map_r), 4}, {object + state_offset, 4},
+        {state + heights_flag_at, 1}, {state + view_range_at, 4}, {sp + piece_at, 4}, {piece, 1}, {sp + road_kind_at, 4}}};
+    for (const auto& [address, size] : reads)
+        if (overlap(out, out_bytes, address, size) || (textured && overlap(texture, texture_bytes, address, size))) return;
+    if (textured && overlap(out, out_bytes, texture, texture_bytes)) return;
+    const float flat = single(cpu, flat_s), base_step = single(cpu, base_step_s), kind_step = single(cpu, kind_step_s),
+                class_step = single(cpu, class_step_s), scale = single(cpu, scale_s), origin_x = single(cpu, origin_x_s),
+                origin_y = single(cpu, origin_y_s), far_step = std::bit_cast<float>(far_bits);
+    const bool far = range > far_range, stepped_road = road_kind == stepped_road_kind, elevated = reg(cpu, class_r) > 1,
+               stepped = reg(cpu, kind_r) == stepped_kind;
+    std::uint32_t done = 0;
+    for (; done < passes; ++done) {
+        std::array<float, 3> vertex{};
+        if (!memory.read(in + 12 * done, std::as_writable_bytes(std::span(vertex)))) break;
+        float height = flat;
+        if (heights) {
+            height = vertex[2];
+            if (height <= 0.0F) height = flat;
+            if (far) height = height + far_step;
+            if (stepped_road) height = height + kind_step;
+            if (elevated) {
+                height = height + class_step;
+            } else {
+                height = height + base_step;
+                if (stepped) height = height + kind_step;
+            }
+        }
+        const std::array<float, 3> placed{vertex[0], vertex[1], height};
+        float u = vertex[0] / scale;
+        u = u - origin_x;
+        float v = vertex[1] / scale;
+        v = v - origin_y;
+        const std::array<float, 2> mapped{u, v};
+        if (textured && !(memory.translate(texture + 8 * done, MemoryAccess::write) != nullptr && memory.translate(texture + 8 * done + 7, MemoryAccess::write) != nullptr)) break;
+        if (!memory.write(out + 12 * done, std::as_bytes(std::span(placed)))) break;
+        if (textured) (void)memory.write(texture + 8 * done, std::as_bytes(std::span(mapped)));
+    }
+    if (done == 0) return;
+    cpu.registers[vertex_i_r] = static_cast<std::uint32_t>(i) + done;
+    cpu.registers[vertex_in_r] = in + 12 * done;
+    cpu.registers[vertex_out_r] = out + 12 + 12 * done;
+    if (textured) cpu.registers[texture_out_r] = texture + 8 * done;
+    if (heights && far) std::memcpy(reinterpret_cast<std::byte*>(cpu.vectors.data()) + 4 * 15, &far_bits, 4);  // s15: the step last loaded
+}
+
 [[nodiscard]] bool from_stack(const Load& load) { return !load.by_register && load.add && load.rn == 13; }
+[[nodiscard]] bool single_from_r3(const Load& load) { return load.to_single && load.add && load.rn == vertex_in_r && load.offset == 0; }
 [[nodiscard]] bool from_object(const Load& load) { return !load.by_register && load.add && load.rn == object_r; }
 [[nodiscard]] bool from_object_by_register(const Load& load) { return load.by_register && load.add && load.rn == object_r; }
 }
@@ -268,6 +426,8 @@ std::vector<NativeSet> hot_loop_sets() {
     sets.push_back(loop_set("pattern table scaling", "pattern_scale_loop", scale_first, from_object));
     sets.push_back(loop_set("pattern table scaling (second table)", "pattern_scale_loop_2", scale_second, from_object));
     sets.push_back(loop_set("pattern classes", "pattern_class_loop", classify, from_object_by_register));
+    sets.push_back(loop_set("polygon index offsets", "index_offset_loop", offset_indices, from_stack));
+    sets.push_back(loop_set("polygon vertex copies", "vertex_copy_loop", copy_vertices, single_from_r3));
     return sets;
 }
 }

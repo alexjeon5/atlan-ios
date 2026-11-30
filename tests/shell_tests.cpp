@@ -440,7 +440,7 @@ void hot_paths() {
           coarse(254) == 1, "the wide bands");
 
     const auto sets = loops::hot_loop_sets();
-    check(sets.size() == 4, "four loops");
+    check(sets.size() == 6, "six loops");
     const auto accepts = [&](const char* member, std::uint32_t encoding) {
         for (const auto& set : sets)
             if (const auto it = set.instructions.find(member); it != set.instructions.end()) return static_cast<bool>(it->second(encoding));
@@ -453,6 +453,11 @@ void hot_paths() {
     for (const char* member : {"pattern_scale_loop", "pattern_scale_loop_2"})
         check(accepts(member, 0xe59430e8) && !accepts(member, 0xe59d30e8) && !accepts(member, 0xe7943007) && !accepts(member, 0xe594f0e8),
               "a scaling loop starts with a word load from the object");
+    // ldr r12, [sp, #0x3c]; ldr r12, [r5, #0x3c]
+    check(accepts("index_offset_loop", 0xe59dc03c) && !accepts("index_offset_loop", 0xe595c03c), "the index loop starts with a word load from the stack");
+    // vldr s24, [r3]; vldr s24, [r3, #4]; vldr s24, [r4]; vldr d12, [r3]; ldr r2, [r3]
+    check(accepts("vertex_copy_loop", 0xed93ca00) && !accepts("vertex_copy_loop", 0xed93ca01) && !accepts("vertex_copy_loop", 0xed94ca00) &&
+          !accepts("vertex_copy_loop", 0xed93cb00) && !accepts("vertex_copy_loop", 0xe5932000), "the vertex loop's member is a single-precision load of the first coordinate");
     // ldr r1, [r4, r7]; ldr r1, [r4, r7, lsl #2]; ldr r1, [r4, #7]; ldr r1, [r4, -r7]
     check(accepts("pattern_class_loop", 0xe7941007) && !accepts("pattern_class_loop", 0xe7941107) && !accepts("pattern_class_loop", 0xe5941007) &&
           !accepts("pattern_class_loop", 0xe7141007), "the class loop starts with a word load by a register offset");

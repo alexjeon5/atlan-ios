@@ -80,15 +80,17 @@ FastStop inline_call(CpuState& cpu, const FastOp* op, Memory& memory, std::int64
     }
     ++function->calls;
     // Back to the caller, in its block when that was entered lately. The op's charge comes back: nothing retired.
-    const std::uint64_t key = a32::key_from_target(static_cast<std::uint32_t>(cpu.registers[14]));
+    const bool follows = function->follows_pc;
+    const std::uint64_t key = follows ? cpu.pc : a32::key_from_target(static_cast<std::uint32_t>(cpu.registers[14]));
+    const std::uint8_t it = follows ? cpu.a32_itstate : std::uint8_t{0};
     credit += op->remaining;
-    const a32::FastRecent& seen = op->recent[a32::fast_recent_index(key, 0)];
-    if (seen.tag == a32::fast_tag(key, 0) && credit >= seen.entry->remaining) [[likely]] {
+    const a32::FastRecent& seen = op->recent[a32::fast_recent_index(key, it)];
+    if (seen.tag == a32::fast_tag(key, it) && credit >= seen.entry->remaining) [[likely]] {
         credit -= seen.entry->remaining;
         UML_A32_FAST_GO(seen.entry);
     }
     cpu.pc = key;
-    cpu.a32_itstate = 0;
+    cpu.a32_itstate = it;
     return a32::fast_stop(op, fast_inline_return, credit);
 }
 // The last FastOp of every block: the PC is the instruction after the block's last. Once the block loop has stored

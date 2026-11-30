@@ -32,6 +32,7 @@ struct PatternClasses {
 };
 [[nodiscard]] std::uint8_t pattern_class(std::uint8_t value, bool coarse, const PatternClasses& classes) noexcept;
 
-// Member names: "pixel_row_loop", "pattern_scale_loop", "pattern_scale_loop_2", "pattern_class_loop".
+// Member names: "pixel_row_loop", "pattern_scale_loop", "pattern_scale_loop_2", "pattern_class_loop",
+// "index_offset_loop", "vertex_copy_loop" (the two loops that take most of the road polygon merge).
 [[nodiscard]] std::vector<NativeSet> hot_loop_sets();
 }

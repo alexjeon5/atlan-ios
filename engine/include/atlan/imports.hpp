@@ -136,7 +136,10 @@ public:
     void set_direct(const std::string& name);
     // replace_function() with the same arrangement for the replacing service: the block cache calls it where the
     // replaced function starts.
-    bool replace_function_direct(Runtime& runtime, std::uint32_t address, std::string name, ImportService service);
+    // With `follows_pc` the service is one that sets the PC itself and calls ImportCall::transfer() (it stands in
+    // for one instruction): the block cache then goes on at that PC.
+    bool replace_function_direct(Runtime& runtime, std::uint32_t address, std::string name, ImportService service,
+                                 bool follows_pc = false);
     [[nodiscard]] bool replaces(std::uint32_t address) const noexcept { return hooks_.count(address & ~1U) != 0; }
 
     // Scalar AAPCS32 call with import dispatch. `budget` bounds every instruction
@@ -221,6 +224,7 @@ private:
         ImportDispatcher* dispatcher{};
         std::string name;
         const ImportService* service{};  // looked up at the first call; elements of services_ never move
+        bool follows_pc{};
     };
     std::vector<std::unique_ptr<Direct>> directs_;
     static bool direct_call(CpuState& cpu, Memory& memory, void* context) noexcept;

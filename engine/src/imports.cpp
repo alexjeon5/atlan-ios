@@ -72,7 +72,8 @@ void ImportDispatcher::bind_inline(const std::string& name, InlineRunWith inline
     import_inlines_.insert_or_assign(name, ImportInline{nullptr, inline_run, context});
     inline_traps();
 }
-bool ImportDispatcher::replace_function_direct(Runtime& runtime, std::uint32_t address, std::string name, ImportService service) {
+bool ImportDispatcher::replace_function_direct(Runtime& runtime, std::uint32_t address, std::string name, ImportService service,
+                                               bool follows_pc) {
     if (!replace_function(runtime, address, name, std::move(service))) return false;
     directs_.push_back(std::make_unique<Direct>());
     directs_.back()->dispatcher = this;
@@ -83,6 +84,8 @@ bool ImportDispatcher::replace_function_direct(Runtime& runtime, std::uint32_t a
     entry->name = std::move(name);
     entry->function.run_with = direct_call;
     entry->function.context = directs_.back().get();
+    entry->function.follows_pc = follows_pc;
+    directs_.back()->follows_pc = follows_pc;
     if (runner_) runner_->set_inline(entry->key, &entry->function);
     inlines_.push_back(std::move(entry));
     return true;
@@ -122,7 +125,7 @@ bool ImportDispatcher::direct_call(CpuState& cpu, Memory&, void* context) noexce
         error = "service threw";
     }
     self.in_direct_ = false;
-    if (!error && !call.blocked() && !call.transferred() && !call.declined()) [[likely]] return true;
+    if (!error && !call.blocked() && !call.declined() && call.transferred() == direct.follows_pc) [[likely]] return true;
     self.pending_ = Pending{uml::cpu::arm64::aarch32::key_pc(trap_key), std::move(error),
                             call.blocked(), call.transferred(), call.declined(), call.block_key(), call.block_deadline(),
                             cpu.pc, cpu.a32_itstate};

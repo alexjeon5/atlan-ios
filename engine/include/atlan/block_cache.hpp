@@ -31,6 +31,9 @@ struct InlineFunction {
     std::uint64_t calls{};  // calls `run` completed; the dispatcher folds them into its import counts
     InlineRunWith run_with{};  // called instead of `run` when set, with `context`
     void* context{};
+    // With `run_with`: the function sets the PC and ITSTATE itself and execution goes on there instead of at LR (a
+    // service that stands in for one instruction and continues with the next).
+    bool follows_pc{};
 };
 
 class BlockRunner {

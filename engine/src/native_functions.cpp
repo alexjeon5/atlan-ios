@@ -222,8 +222,9 @@ unsigned install_native_functions(ImportDispatcher& dispatcher, Runtime& runtime
             if (const auto services_it = instruction_services.find(member.name); services_it != instruction_services.end()) {
                 const auto& services = services_it->second;
                 for (std::size_t i = 0; i < it->second.size(); ++i)
-                    any |= dispatcher.replace_function(runtime, it->second[i], "native:" + member.name,
-                                                       continue_after(runtime.memory, it->second[i], services[i]));
+                    // In the block loop (replace_function_direct): these services only work on registers and memory.
+                    any |= dispatcher.replace_function_direct(runtime, it->second[i], "native:" + member.name,
+                                                              continue_after(runtime.memory, it->second[i], services[i]), true);
             } else for (const std::uint32_t address : it->second)
                 any |= member.inline_run != nullptr
                            ? dispatcher.replace_function_inline(runtime, address, "native:" + member.name, member.service, member.inline_run)
