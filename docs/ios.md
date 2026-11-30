@@ -36,6 +36,7 @@ CI는 `Release-iphoneos` 앱을 `Payload/`로 압축한 서명 없는 IPA(`atlan
 - 만들어진 IPA에 넣기(리눅스에서도 됨, 서명 전): `tools/inject_app_icon.py IN.ipa ICON --file private/native.sig --file private/input.cfg -o OUT.ipa`. ICON은 크기별 PNG 폴더나 정사각형 PNG 하나(Pillow 필요)이고, `-`를 주면 파일만 넣는다.
 - 빌드할 때 넣기(로컬 맥, 비공개 저장소의 CI): CMake에 `-DATLAN_IOS_APP_FILES=폴더`. 폴더의 `native.sig`, `input.cfg`와 아이콘 PNG 다섯 개(`inject_app_icon.py`의 `ICON_FILES` 이름, 다섯 개가 다 있을 때만)를 번들에 넣고 Info.plist에 아이콘 키를 더한다. 옵션이 없으면 지금의 공개 빌드와 같다.
 - 비공개 저장소로 옮기면 그 CI의 iOS 잡은 공개 `ci.yml`의 `ios-build`에 이 옵션(또는 위 스크립트 한 단계)만 더한 것이고, 파일은 저장소에 커밋해 두거나 secret에서 꺼낸다. 비공개 저장소의 macOS 러너는 사용량이 10배로 계산되므로 엔진 테스트 잡은 공개 저장소에 둔다.
+- 자동화: main의 `ios-build`는 서명 없는 IPA를 릴리스 `ipa-latest`의 자산으로도 올린다(설명에 커밋과 빌드 시각). 비공개 저장소 `atlan-ios-private`의 작업이 그것을 받아 파일을 넣고 자기 릴리스 `latest`에 올린다. 그 작업은 리눅스 러너에서 스크립트만 돌리고, `PRIVATE_REPO_TOKEN` secret이 있으면 main 빌드가 끝날 때 바로 깨운다. 러너를 쓸 수 없을 때(한도 소진 등)는 같은 스크립트를 서버가 주기적으로 돌려 메운다.
 - 지도 데이터와 앱 패키지(`ATLAN` 폴더)는 어느 경우에도 IPA에 넣지 않는다.
 
 번들 ID는 `com.hanggok.atlan`, 홈 화면 이름은 "Atlan"이다(`platform/ios/CMakeLists.txt`). 2026-11-26 전 빌드는 `org.example.atlan-runtime`이었다. 번들 ID가 바뀌면 다른 앱으로 설치되므로 Documents가 새로 비어 있다. ATLAN 폴더와 `native.sig`, `input.cfg`를 새 앱의 Documents(파일 앱의 나의 iPhone › Atlan)에 다시 넣는다.
