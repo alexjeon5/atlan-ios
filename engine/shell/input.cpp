@@ -12,7 +12,21 @@
 #include <string_view>
 
 namespace atlan::shell {
+namespace {
+// Wakes the guest thread after the queue's lock is released (declared before the lock guard).
+struct Notify {
+    std::condition_variable& queued;
+    ~Notify() { queued.notify_one(); }
+};
+}
+
+void InputQueue::wait_until(std::chrono::steady_clock::time_point deadline) {
+    std::unique_lock guard(lock_);
+    queued_.wait_until(guard, deadline, [this] { return !events_.empty(); });
+}
+
 void InputQueue::push(const TouchEvent& event) {
+    const Notify notify{queued_};
     std::lock_guard guard(lock_);
     if (event.phase == TouchPhase::move) {
         // Only the newest touch event may be replaced, or a move would jump ahead of a later down/up.
@@ -28,6 +42,7 @@ void InputQueue::push(const TouchEvent& event) {
 }
 
 void InputQueue::push(const LocationFix& fix) {
+    const Notify notify{queued_};
     std::lock_guard guard(lock_);
     if (!events_.empty()) {
         if (auto* queued = std::get_if<LocationFix>(&events_.back())) { *queued = fix; return; }
@@ -37,6 +52,7 @@ void InputQueue::push(const LocationFix& fix) {
 }
 
 void InputQueue::push(NmeaSentence sentence) {
+    const Notify notify{queued_};
     std::lock_guard guard(lock_);
     if (events_.size() >= capacity) { ++dropped_; return; }
     events_.emplace_back(std::move(sentence));
@@ -393,6 +409,17 @@ LocationFix LocationHold::settle(const LocationFix& fix) {
     if (trusted && !holding_) course_ = fix.course_deg;
     else if (course_ >= 0) out.course_deg = course_;
     return out;
+}
+
+void SteadyDrive::observe(const LocationFix& fix, std::uint64_t now_ms) {
+    seen_ms_ = now_ms;
+    const bool usable = fix.accuracy_m >= 0 && fix.speed_mps >= min_mps && fix.course_deg >= 0;
+    if (!usable) { run_ = 0; previous_.reset(); return; }
+    const bool follows = previous_ && fix.time_ms > previous_->time_ms && fix.time_ms - previous_->time_ms <= pair_ms &&
+                         std::fabs(std::remainder(fix.course_deg - previous_->course_deg, 360.0)) <= course_step_deg &&
+                         std::fabs(fix.speed_mps - previous_->speed_mps) <= speed_step_mps;
+    run_ = follows ? run_ + 1 : 0;
+    previous_ = fix;
 }
 
 void LocationReport::observe(const LocationFix& fix, std::uint64_t now_ms) {

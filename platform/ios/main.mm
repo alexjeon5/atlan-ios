@@ -23,6 +23,8 @@
 #include <cmath>
 #include <exception>
 #include <memory>
+#include <pthread.h>
+#include <pthread/qos.h>
 #include <vector>
 
 @interface ShellViewController : UIViewController <CLLocationManagerDelegate, LauncherDelegate>
@@ -493,6 +495,12 @@
     };
     config.frame_interval_ms = 50;  // 20 frames per second at most, for heat
     config.still_frame_interval_ms = 100;  // a picture that does not change: 10, then 5 frames per second
+    config.still_timer_slack_ms = 20;  // and the guest's polling threads are served 50 times a second at most meanwhile
+    // Heat options (launcher settings), read when the navigation starts.
+    const bool steadyFrames = LauncherSettings.shared.steadyFrames, efficientCores = LauncherSettings.shared.efficientCores;
+    if (steadyFrames) config.steady_drive_interval_ms = 100;  // a straight road at an even speed: 10 frames per second
+    if (efficientCores) config.on_thread_start = [] { pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0); };
+    [self note:[NSString stringWithFormat:@"heat options: steady frames %d, efficient cores %d", steadyFrames ? 1 : 0, efficientCores ? 1 : 0]];
     _guestSurface.store(0);
     (void)_input.drain();
     config.input = &_input;

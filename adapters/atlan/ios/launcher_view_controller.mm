@@ -696,6 +696,13 @@ std::string fingerprint(const AtlanDataStatus& s) {
         [self sectionCaption:text::section_sound top:12],
         LKGroup(@[LKSwitchRow(text::duck, text::duck_detail, settings.duckOthers, 60,
                               ^(BOOL on) { LauncherSettings.shared.duckOthers = on; })]),
+        [self sectionCaption:text::section_heat top:12],
+        LKGroup(@[
+            LKSwitchRow(text::steady_frames, text::steady_frames_detail, settings.steadyFrames, 60,
+                        ^(BOOL on) { LauncherSettings.shared.steadyFrames = on; }),
+            LKSwitchRow(text::efficient_cores, text::efficient_cores_detail, settings.efficientCores, 60,
+                        ^(BOOL on) { LauncherSettings.shared.efficientCores = on; }),
+        ]),
     ], 0));
 }
 

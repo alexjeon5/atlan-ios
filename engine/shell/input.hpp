@@ -2,6 +2,8 @@
 #pragma once
 #include "shell/render_config.hpp"
 #include <array>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -52,9 +54,12 @@ public:
     void push(const LocationFix& fix);
     void push(NmeaSentence sentence);  // dropped when the queue is full
     [[nodiscard]] std::vector<InputEvent> drain();
+    // Blocks the guest thread until an event is queued or `deadline` passes; returns at once when one is queued.
+    void wait_until(std::chrono::steady_clock::time_point deadline);
     [[nodiscard]] std::uint64_t dropped() const;
 private:
     mutable std::mutex lock_;
+    std::condition_variable queued_;
     std::vector<InputEvent> events_;
     std::uint64_t dropped_{};
 };
@@ -111,6 +116,23 @@ private:
     bool holding_{};
     double latitude_{}, longitude_{}, course_{-1};
     unsigned moving_fixes_{};
+};
+
+// Tells a steady drive (straight, even speed) from one where the picture has to keep up: after `steps` fixes in a row
+// that are faster than `min_mps` and differ from the one before by no more than `course_step_deg` and
+// `speed_step_mps`, the drive is steady until a fix breaks the run or none comes for `stale_ms`. The session may then
+// draw fewer frames (SessionConfig::steady_drive_interval_ms): on a straight road the map only slides.
+class SteadyDrive {
+public:
+    static constexpr unsigned steps = 4;
+    static constexpr double min_mps = 5.0, course_step_deg = 2.0, speed_step_mps = 1.0;
+    static constexpr std::uint64_t pair_ms = 2500, stale_ms = 3000;
+    void observe(const LocationFix& fix, std::uint64_t now_ms);
+    [[nodiscard]] bool steady(std::uint64_t now_ms) const noexcept { return run_ >= steps && now_ms - seen_ms_ <= stale_ms; }
+private:
+    std::optional<LocationFix> previous_;
+    unsigned run_{};
+    std::uint64_t seen_ms_{};
 };
 
 // View point (origin top-left) to guest surface pixels, for a surface shown in `shown` (see fit_rect). Points outside

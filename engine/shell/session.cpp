@@ -149,6 +149,7 @@ void GuestSession::join() noexcept {
 }
 
 void GuestSession::run() {
+    if (config_.on_thread_start) config_.on_thread_start();
     const auto session_start = std::chrono::steady_clock::now();  // `perf frame` lines count from here
     auto fail = [this](const std::string& why) { log_(why); state_.store(SessionState::failed); };
     AppAdapter bare_adapter;  // no app: a bare ELF image, its constructors and JNI_OnLoad
@@ -532,6 +533,9 @@ void GuestSession::run() {
             LocationWatch location_watch;
             LocationReport location_report;
             LocationHold location_hold;
+            SteadyDrive steady_drive;
+            bool steady_now = false;                // the drive is steady and no touch came lately
+            std::uint64_t steady_after_ms = 0;      // a touch keeps the full rate until then
             const auto note = [&](const std::string& line) { if (input_notes.insert(line).second) log_(line); };
             const auto resolve = [&](const NativeBinding& b) -> BoundNative {
                 if (const auto it = bound.find(&b); it != bound.end()) return it->second;
@@ -560,9 +564,13 @@ void GuestSession::run() {
                         const bool held = location_hold.holding();
                         *fix = location_hold.settle(*fix);
                         if (held != location_hold.holding()) log_(location_hold.holding() ? "location: standing, position held" : "location: moving again");
+                        steady_drive.observe(*fix, now_ms);
                         fresh_fix = true;
                     }
                 if (const auto told = location_report.summary(now_ms)) log_(*told);
+                for (const auto& event : events)
+                    if (std::holds_alternative<TouchEvent>(event)) steady_after_ms = now_ms + config_.steady_touch_ms;
+                steady_now = config_.steady_drive_interval_ms != 0 && now_ms >= steady_after_ms && steady_drive.steady(now_ms);
                 if (!fresh_fix && !input_bindings.location.empty())
                     if (const auto lost = location_watch.lost(now_ms)) events.emplace_back(*lost);
                 for (const auto& event : events) {
@@ -672,18 +680,24 @@ void GuestSession::run() {
                     const std::uint64_t mask = frames >= 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << frames) - 1;
                     return frames - static_cast<std::uint32_t>(std::popcount(still_history & mask));
                 };
+                bool picture_still = false;  // the last frame interval was a still picture's
                 const auto frame_interval = [&](bool still) {
                     std::uint32_t ms = std::max(config_.frame_interval_ms, frame_floor_ms_.load(std::memory_order_relaxed));
                     const std::uint32_t after = std::clamp<std::uint32_t>(config_.still_after_frames, 1, 16);
-                    if (still && config_.still_frame_interval_ms != 0 && history_frames >= after && changed_in_last(after) <= after / 5)
+                    picture_still = still && config_.still_frame_interval_ms != 0 && history_frames >= after && changed_in_last(after) <= after / 5;
+                    if (picture_still)
                         ms = std::max(ms, history_frames >= 4 * after && changed_in_last(4 * after) <= after
                                               ? 2 * config_.still_frame_interval_ms : config_.still_frame_interval_ms);
+                    if (steady_now) ms = std::max(ms, config_.steady_drive_interval_ms);
                     return std::chrono::milliseconds(ms);
                 };
                 // Between frames the loop wakes for the guest's own timers (a thread in usleep or a timed wait) and
                 // for input instead of sleeping out the interval, so the guest's threads keep their pace and a
                 // request for a frame is served as soon as the interval allows.
-                constexpr auto longest_nap = std::chrono::milliseconds(8);   // bounds the delay of host input
+                // Input wakes the loop itself (InputQueue::wait_until); the longest nap bounds what is only polled: sound
+                // that is playing needs its buffer callbacks soon, the rest (a stop, host answers the guest waits for) less so.
+                constexpr auto longest_nap_sound = std::chrono::milliseconds(8);
+                constexpr auto longest_nap = std::chrono::milliseconds(40);
                 constexpr auto shortest_nap = std::chrono::milliseconds(2);  // a guest polling faster does not spin the host
                 const auto* program_exit = startup.exit_poll.empty() ? nullptr : image.find(startup.exit_poll);
                 auto next_exit_check = std::chrono::steady_clock::now() + std::chrono::seconds(1);
@@ -694,6 +708,7 @@ void GuestSession::run() {
                     if (touched) {
                         // A touch is answered at the full rate, also when the screen had been still.
                         touched = false;
+                        picture_still = false;
                         next_draw = std::min(next_draw, last_draw + frame_interval(false));
                         still_history = 0;
                         history_frames = 0;
@@ -758,10 +773,14 @@ void GuestSession::run() {
                     audio_seconds += seconds_since(audio_start);
                     const auto idle_start = std::chrono::steady_clock::now();
                     if (background.stop != Stop::budget_exhausted) {
-                        auto wake = idle_start + longest_nap;
-                        if (guest_timer) wake = std::min(wake, std::max(idle_start + shortest_nap, *guest_timer));
+                        auto wake = idle_start + (sound.pending != 0 || sound.callbacks != 0 ? longest_nap_sound : longest_nap);
+                        const auto timer_nap = picture_still && config_.still_timer_slack_ms != 0
+                            ? std::max<std::chrono::steady_clock::duration>(shortest_nap, std::chrono::milliseconds(config_.still_timer_slack_ms))
+                            : std::chrono::steady_clock::duration(shortest_nap);
+                        if (guest_timer) wake = std::min(wake, std::max(idle_start + timer_nap, *guest_timer));
                         if (!on_demand || adapter.frame_requested()) wake = std::min(wake, next_draw);
-                        std::this_thread::sleep_until(wake);
+                        if (config_.input) config_.input->wait_until(wake);
+                        else std::this_thread::sleep_until(wake);
                     }
                     idle_seconds += seconds_since(idle_start);
                     ++frames;

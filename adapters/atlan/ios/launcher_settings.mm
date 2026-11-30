@@ -13,6 +13,8 @@ NSString* const keyAppearance = @"launcher.appearance";
 NSString* const keyNotchInset = @"launcher.notchInset";
 NSString* const keyNotchMap = @"launcher.notchMap";
 NSString* const keyDuckOthers = @"launcher.duckOthers";
+NSString* const keySteadyFrames = @"launcher.steadyFrames";
+NSString* const keyEfficientCores = @"launcher.efficientCores";
 NSString* const keySessionLog = @"launcher.sessionLog";
 NSString* const keyPerfLog = @"launcher.perfLog";
 NSString* const keyNetworkLog = @"launcher.networkLog";
@@ -64,6 +66,10 @@ NSString* const keyActiveFolder = @"launcher.activeFolder";
 - (void)setNotchMap:(BOOL)value { [self setFlag:value forKey:keyNotchMap]; }
 - (BOOL)duckOthers { return [self flag:keyDuckOthers]; }
 - (void)setDuckOthers:(BOOL)value { [self setFlag:value forKey:keyDuckOthers]; }
+- (BOOL)steadyFrames { return [self flag:keySteadyFrames]; }
+- (void)setSteadyFrames:(BOOL)value { [self setFlag:value forKey:keySteadyFrames]; }
+- (BOOL)efficientCores { return [self flag:keyEfficientCores]; }
+- (void)setEfficientCores:(BOOL)value { [self setFlag:value forKey:keyEfficientCores]; }
 - (BOOL)sessionLog { return [self flag:keySessionLog]; }
 - (void)setSessionLog:(BOOL)value { [self setFlag:value forKey:keySessionLog]; }
 - (BOOL)perfLog { return [self flag:keyPerfLog]; }

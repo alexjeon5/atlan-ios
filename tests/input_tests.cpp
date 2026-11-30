@@ -3,7 +3,9 @@
 // function that records the words it received. No app-specific names or values.
 #include "atlan/imports.hpp"
 #include "shell/input.hpp"
+#include <chrono>
 #include <cmath>
+#include <thread>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -297,6 +299,43 @@ void location_hold() {
     check(fresh.settle(at(0, 0, 123)).course_deg == 123, "without a trusted course the fix keeps its own");
 }
 
+void steady_drive() {
+    SteadyDrive drive;
+    const auto fix = [](double speed, double course, std::uint64_t time_ms) { return LocationFix{37.5, 127.0, 0, speed, course, 8, time_ms}; };
+    std::uint64_t t = 1000;
+    for (unsigned i = 0; i <= SteadyDrive::steps; ++i, t += 1000) {
+        check(!drive.steady(t), "not steady before enough even fixes");
+        drive.observe(fix(20, 90 + 0.5 * i, t), t);
+    }
+    check(drive.steady(t), "straight at an even speed is steady");
+    check(!drive.steady(t + SteadyDrive::stale_ms), "no fixes: not steady");
+    drive.observe(fix(20, 99, t), t);
+    check(!drive.steady(t), "a turn ends it");
+    for (unsigned i = 0; i <= SteadyDrive::steps; ++i) { t += 1000; drive.observe(fix(20, std::fmod(358.0 + i, 360.0), t), t); }
+    check(drive.steady(t), "the course wraps at north");
+    t += 1000; drive.observe(fix(17, 2, t), t);
+    check(!drive.steady(t), "braking ends it");
+    for (unsigned i = 0; i < 2 * SteadyDrive::steps; ++i) { t += 1000; drive.observe(fix(3, 2, t), t); }
+    check(!drive.steady(t), "slow is never steady");
+    for (unsigned i = 0; i < 2 * SteadyDrive::steps; ++i) { t += 1000; drive.observe(fix(20, -1, t), t); }
+    check(!drive.steady(t), "no course is never steady");
+}
+
+void queue_wait() {
+    InputQueue q;
+    const auto begin = std::chrono::steady_clock::now();
+    q.wait_until(begin + std::chrono::milliseconds(30));
+    check(std::chrono::steady_clock::now() - begin >= std::chrono::milliseconds(25), "an empty queue waits out the deadline");
+    std::thread pusher([&q] { std::this_thread::sleep_for(std::chrono::milliseconds(20)); q.push(TouchEvent{}); });
+    const auto again = std::chrono::steady_clock::now();
+    q.wait_until(again + std::chrono::seconds(5));
+    check(std::chrono::steady_clock::now() - again < std::chrono::seconds(2), "a queued event ends the wait");
+    pusher.join();
+    const auto queued = std::chrono::steady_clock::now();
+    q.wait_until(queued + std::chrono::seconds(5));
+    check(std::chrono::steady_clock::now() - queued < std::chrono::seconds(1), "a waiting event returns at once");
+}
+
 void location_watch() {
     LocationWatch watch;
     check(!watch.lost(100000), "nothing to report before the first fix");
@@ -395,6 +434,8 @@ int main() {
         bindings_text();
         nmea();
         location_report();
+    steady_drive();
+    queue_wait();
     location_hold();
     location_watch();
         delivery();

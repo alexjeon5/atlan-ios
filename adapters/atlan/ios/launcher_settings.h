@@ -19,6 +19,8 @@ extern NSNotificationName const LauncherSettingsDidChange;
 @property(nonatomic) BOOL notchInset;
 @property(nonatomic) BOOL notchMap;        // with notchInset: the map runs on under the notch's strip instead of black
 @property(nonatomic) BOOL duckOthers;      // lower other apps' audio while a voice prompt plays
+@property(nonatomic) BOOL steadyFrames;    // fewer frames on a steady drive (straight, even speed)
+@property(nonatomic) BOOL efficientCores;  // the guest thread runs at utility priority (efficiency cores, lower clock)
 @property(nonatomic) BOOL sessionLog;
 @property(nonatomic) BOOL perfLog;
 @property(nonatomic) BOOL networkLog;

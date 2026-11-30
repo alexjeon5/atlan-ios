@@ -136,6 +136,12 @@ int main(int argc, char** argv) {
     config.render_on_demand = std::getenv("ATLAN_ON_DEMAND") != nullptr;
     // ATLAN_STILL_MS=N: frames that repeat the previous frame are spaced at least N ms apart (SessionConfig).
     if (const char* still = std::getenv("ATLAN_STILL_MS")) config.still_frame_interval_ms = static_cast<std::uint32_t>(std::atoi(still));
+    // ATLAN_FRAME_MS=N: at most one frame per N ms (the iOS shell uses 50). ATLAN_STEADY_MS=N: a steady drive is drawn
+    // no faster than one frame per N ms (SessionConfig::steady_drive_interval_ms).
+    if (const char* frame = std::getenv("ATLAN_FRAME_MS")) config.frame_interval_ms = static_cast<std::uint32_t>(std::atoi(frame));
+    // ATLAN_SLACK_MS=N: while the picture is still, the guest's short timers are served at most every N ms.
+    if (const char* slack = std::getenv("ATLAN_SLACK_MS")) config.still_timer_slack_ms = static_cast<std::uint32_t>(std::atoi(slack));
+    if (const char* steady = std::getenv("ATLAN_STEADY_MS")) config.steady_drive_interval_ms = static_cast<std::uint32_t>(std::atoi(steady));
     if (config.interactive && !config.input) config.input = &input;
     atlan::shell::GuestSession session(config, [](const std::string& line) { std::cout << line << std::endl; });
     session.start();

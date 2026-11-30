@@ -46,6 +46,16 @@ struct SessionConfig {
     // that. A moving picture returns to `frame_interval_ms` within a few frames, a touch at once. 0: off.
     std::uint32_t still_frame_interval_ms{};
     std::uint32_t still_after_frames{10};
+    // While the picture is still (frames spaced by `still_frame_interval_ms` or more), the guest's own short timers
+    // (threads that poll every few milliseconds) are served no more often than this, so the processor can rest
+    // between them. A touch or a changing picture returns to the guest's own pace. 0: off.
+    std::uint32_t still_timer_slack_ms{};
+    // A steady drive (SteadyDrive: straight, even speed, from the location fixes) is drawn no faster than this; a turn,
+    // a change of speed or a touch returns to `frame_interval_ms` (a touch for `steady_touch_ms`). 0: off.
+    std::uint32_t steady_drive_interval_ms{};
+    std::uint32_t steady_touch_ms{5000};
+    // Runs first on the guest thread (the host sets its scheduling class there).
+    std::function<void()> on_thread_start;
     // Interactive frames are drawn only when the guest asks for one, as a GLSurfaceView in RENDERMODE_WHEN_DIRTY
     // would, if the adapter supports frame requests. Without a request the guest is asked once per `idle_redraw_ms`
     // whether it is ready and a frame is drawn only if so (a frame drawn while it is not ready shows just the clear
