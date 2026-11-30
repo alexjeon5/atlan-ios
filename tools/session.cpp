@@ -189,7 +189,17 @@ int main(int argc, char** argv) {
                 const double lat = drive.lat + metres * std::cos(rad) / 111320.0;
                 const double lon = drive.lon + metres * std::sin(rad) / (111320.0 * std::cos(drive.lat * 3.14159265358979323846 / 180.0));
                 const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-                input.push(atlan::shell::LocationFix{lat, lon, 38.0, drive.kmh / 3.6, drive.course, 8.0, static_cast<std::uint64_t>(now_ms)});
+                // ATLAN_DRIVE_ACCURACY=METRES (default 8): the horizontal accuracy the fixes report.
+                // ATLAN_DRIVE_SIDE=METRES: the fixes lie that far to the right of the line driven (a receiver's offset).
+                static const double accuracy = std::getenv("ATLAN_DRIVE_ACCURACY") ? std::atof(std::getenv("ATLAN_DRIVE_ACCURACY")) : 8.0;
+                static const double side = std::getenv("ATLAN_DRIVE_SIDE") ? std::atof(std::getenv("ATLAN_DRIVE_SIDE")) : 0.0;
+                const double side_lat = lat - side * std::sin(rad) / 111320.0;
+                const double side_lon = lon + side * std::cos(rad) / (111320.0 * std::cos(drive.lat * 3.14159265358979323846 / 180.0));
+                // ATLAN_DRIVE_UNKNOWN=course|speed|both: the fixes carry no course and/or speed (-1), as CoreLocation's do at times.
+                static const std::string unknown = std::getenv("ATLAN_DRIVE_UNKNOWN") ? std::getenv("ATLAN_DRIVE_UNKNOWN") : "";
+                const double speed = unknown == "speed" || unknown == "both" ? -1.0 : drive.kmh / 3.6;
+                const double course = unknown == "course" || unknown == "both" ? -1.0 : drive.course;
+                input.push(atlan::shell::LocationFix{side_lat, side_lon, 38.0, speed, course, accuracy, static_cast<std::uint64_t>(now_ms)});
                 next_fix_ms += 1000;
             }
             if (next_tap < taps.size() && elapsed >= taps[next_tap].ms) {

@@ -70,6 +70,25 @@ private:
     std::uint64_t last_ms_{}, next_ms_{};
 };
 
+// Completes fixes that say less than a receiver would, and keeps a short account of what the host delivered. A location
+// service at times reports a position without a speed or a course (-1): the guest would then see a standing vehicle
+// while the position moves. complete() takes the missing speed from the distance to the previous fix (no more than
+// `pair_ms` older) and the missing course from the direction moved, or the last known course when the vehicle moved
+// less than `moved_m`. summary() returns one line per `summary_ms` of fixes (counts and quality, no positions).
+class LocationMotion {
+public:
+    static constexpr std::uint64_t pair_ms = 3000, summary_ms = 60000;
+    static constexpr double moved_m = 3.0;
+    [[nodiscard]] LocationFix complete(const LocationFix& fix, std::uint64_t now_ms);  // now_ms: when it arrived
+    [[nodiscard]] std::optional<std::string> summary(std::uint64_t now_ms);
+private:
+    std::optional<LocationFix> previous_;  // as delivered, before completion
+    double course_{-1};
+    std::uint64_t since_ms_{}, arrived_ms_{}, longest_gap_ms_{};
+    unsigned fixes_{}, no_speed_{}, no_course_{}, lost_{};
+    double accuracy_min_{}, accuracy_max_{}, accuracy_sum_{};
+};
+
 // View point (origin top-left) to guest surface pixels, for a surface shown in `shown` (see fit_rect). Points outside
 // `shown` clamp to the surface edge.
 struct SurfacePoint { float x{}, y{}; };

@@ -3,6 +3,7 @@
 // function that records the words it received. No app-specific names or values.
 #include "atlan/imports.hpp"
 #include "shell/input.hpp"
+#include <cmath>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -232,6 +233,37 @@ void nmea() {
     check(nmea_gga(gone).find(",E,0,00,99.9,") != std::string::npos, "lost: GGA without satellites");
 }
 
+void location_motion() {
+    LocationMotion motion;
+    // 1 s apart, about 11.1 m north: a fix without speed and course gets both from the movement.
+    const LocationFix a{37.5000, 127.0, 0, -1, -1, 10, 1000}, b{37.5001, 127.0, 0, -1, -1, 20, 2000};
+    const auto first = motion.complete(a, 1000);
+    check(first.speed_mps < 0 && first.course_deg < 0, "the first fix has nothing to compare with");
+    const auto second = motion.complete(b, 2000);
+    check(std::fabs(second.speed_mps - 11.132) < 0.01 && (second.course_deg < 0.01 || second.course_deg > 359.99), "speed and course come from the movement");
+    // Standing still: speed 0, the last course is kept.
+    LocationFix c = b;
+    c.time_ms = 3000;
+    const auto third = motion.complete(c, 3000);
+    check(third.speed_mps == 0 && third.course_deg == second.course_deg, "a standing vehicle keeps its course");
+    // What the fix says is not changed.
+    const auto told = motion.complete(LocationFix{37.5002, 127.0001, 0, 7, 123, 5, 4000}, 4000);
+    check(told.speed_mps == 7 && told.course_deg == 123, "a reported speed and course stay");
+    // East by 0.0001 degrees of longitude; too old a previous fix is not compared.
+    const auto east = motion.complete(LocationFix{37.5002, 127.0002, 0, -1, -1, 5, 5000}, 5000);
+    check(std::fabs(east.course_deg - 90) < 0.01 && std::fabs(east.speed_mps - 8.83) < 0.02, "the direction moved is the course");
+    const auto late = motion.complete(LocationFix{37.6, 127.0002, 0, -1, -1, 5, 60000}, 9500);
+    check(late.speed_mps < 0 && std::fabs(late.course_deg - 90) < 0.01, "an old fix gives no speed; the last course stays");
+    LocationFix lost = late;
+    lost.accuracy_m = -1;
+    check(motion.complete(lost, 9600).course_deg == late.course_deg, "a lost fix passes through");
+    check(!motion.summary(9700) && !motion.summary(60999), "no line before a minute of fixes");
+    const auto line = motion.summary(61000);
+    check(line && line->find("6 fixes") != std::string::npos && line->find("accuracy 5/11/20 m") != std::string::npos &&
+          line->find("no speed 5, no course 5") != std::string::npos && line->find("longest gap 4.5 s, lost 1") != std::string::npos, "the summary counts what was delivered");
+    check(!motion.summary(200000), "nothing delivered, nothing said");
+}
+
 void location_watch() {
     LocationWatch watch;
     check(!watch.lost(100000), "nothing to report before the first fix");
@@ -329,7 +361,8 @@ int main() {
         queue();
         bindings_text();
         nmea();
-        location_watch();
+        location_motion();
+    location_watch();
         delivery();
         std::cout << "input tests passed: " << checks << " checks\n";
     } catch (const std::exception& error) {

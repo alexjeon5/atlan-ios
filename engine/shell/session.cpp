@@ -530,6 +530,7 @@ void GuestSession::run() {
             std::map<std::pair<const NativeBinding*, std::size_t>, std::uint32_t> text_arguments;  // reused String objects
             std::set<std::string> input_notes;
             LocationWatch location_watch;
+            LocationMotion location_motion;
             const auto note = [&](const std::string& line) { if (input_notes.insert(line).second) log_(line); };
             const auto resolve = [&](const NativeBinding& b) -> BoundNative {
                 if (const auto it = bound.find(&b); it != bound.end()) return it->second;
@@ -551,8 +552,13 @@ void GuestSession::run() {
                 const auto now_ms = static_cast<std::uint64_t>(
                     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
                 bool fresh_fix = false;
-                for (const auto& event : events)
-                    if (const auto* fix = std::get_if<LocationFix>(&event); fix && !fix->report_only) { location_watch.observe(*fix, now_ms); fresh_fix = true; }
+                for (auto& event : events)
+                    if (auto* fix = std::get_if<LocationFix>(&event); fix && !fix->report_only) {
+                        location_watch.observe(*fix, now_ms);
+                        *fix = location_motion.complete(*fix, now_ms);
+                        fresh_fix = true;
+                    }
+                if (const auto told = location_motion.summary(now_ms)) log_(*told);
                 if (!fresh_fix && !input_bindings.location.empty())
                     if (const auto lost = location_watch.lost(now_ms)) events.emplace_back(*lost);
                 for (const auto& event : events) {
