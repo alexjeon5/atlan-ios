@@ -61,29 +61,23 @@ const LauncherMetrics& LauncherMetrics::current() {
     return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? pad : phone;
 }
 
-// The design's type: Barlow for Latin text and figures (tabular), Noto Sans KR for Korean, at weights 400/500/600.
-// Both ship with the app (fonts/, UIAppFonts); Noto Sans KR is one variable font, so its weight is a variation.
-// Without them (a build without the resources) the system font stands in.
+// The launcher's type: Apple SD Gothic Neo, which every iOS device has, for Korean and Latin text alike, at weights
+// 400/500/600 with tabular figures. No font ships with the app. Where the family is missing the system font stands in.
 UIFont* LauncherFont(CGFloat size, UIFontWeight weight) {
     static NSMutableDictionary<NSString*, UIFont*>* cache = [NSMutableDictionary dictionary];
     const int wght = weight >= UIFontWeightSemibold ? 600 : weight >= UIFontWeightMedium ? 500 : 400;
     NSString* key = [NSString stringWithFormat:@"%g/%d", size, wght];
     if (UIFont* font = cache[key]) return font;
-    NSString* latin = wght == 600 ? @"Barlow-SemiBold" : wght == 500 ? @"Barlow-Medium" : @"Barlow-Regular";
-    UIFontDescriptor* korean = [UIFontDescriptor fontDescriptorWithFontAttributes:@{
-        UIFontDescriptorNameAttribute: @"NotoSansKR-Thin",  // the variable font's default instance
-        (__bridge NSString*)kCTFontVariationAttribute: @{@(0x77676874 /* 'wght' */): @(wght)},
-    }];
+    NSString* name = wght == 600 ? @"AppleSDGothicNeo-SemiBold" : wght == 500 ? @"AppleSDGothicNeo-Medium" : @"AppleSDGothicNeo-Regular";
     UIFontDescriptor* descriptor = [UIFontDescriptor fontDescriptorWithFontAttributes:@{
-        UIFontDescriptorNameAttribute: latin,
-        UIFontDescriptorCascadeListAttribute: @[korean],
+        UIFontDescriptorNameAttribute: name,
         UIFontDescriptorFeatureSettingsAttribute: @[@{
             (__bridge NSString*)kCTFontOpenTypeFeatureTag: @"tnum",
             (__bridge NSString*)kCTFontOpenTypeFeatureValue: @1,
         }],
     }];
     UIFont* font = [UIFont fontWithDescriptor:descriptor size:size];
-    if (![font.fontName hasPrefix:@"Barlow"]) font = [UIFont monospacedDigitSystemFontOfSize:size weight:weight];
+    if (![font.fontName hasPrefix:@"AppleSDGothicNeo"]) font = [UIFont monospacedDigitSystemFontOfSize:size weight:weight];
     cache[key] = font;
     return font;
 }
