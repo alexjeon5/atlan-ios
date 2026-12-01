@@ -682,6 +682,13 @@ int main() {
             check(!fs::exists(logs / "session-20200101-000000.log") && fs::exists(logs / "session-20200102-000000.log") &&
                   fs::exists(logs / "session-20200103-000000.log") && fs::exists(logs / "other.txt") && fs::exists(path),
                   "only the newest session logs are kept; other files are left alone");
+            for (const char* name : {"perf-20200101-000000.log", "perf-20200102-000000.log"}) std::ofstream(logs / name) << "old\n";
+            const auto perf = atlan::shell::prepare_log(logs.string(), "perf", "20991231-235959", 2);
+            check(perf == (logs / "perf-20991231-235959.log").string() && !fs::exists(logs / "perf-20200101-000000.log") &&
+                  fs::exists(logs / "perf-20200102-000000.log") && fs::exists(logs / "session-20200103-000000.log"),
+                  "a perf log goes beside the session log; only its own older files are pruned");
+            check(atlan::shell::log_stamp().size() == 15 && atlan::shell::prepare_log((logs / "new").string(), "net", "x") ==
+                  (logs / "new" / "net-x.log").string() && fs::is_directory(logs / "new"), "the directory is created");
         }
         coordinates();
         data_files();

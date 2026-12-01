@@ -124,9 +124,9 @@ static NSString* const course_detail = @"북쪽 0°, 시계 방향";
 static NSString* const session_log = @"세션 로그 저장";
 static NSString* const session_log_detail = @"Documents/logs · 최근 5개 보관";
 static NSString* const perf_log = @"성능 로그";
-static NSString* const perf_log_detail = @"Documents/perf.log · 10초마다 기록";
+static NSString* const perf_log_detail = @"Documents/logs · 10초마다 기록";
 static NSString* const net_log = @"네트워크 로그";
-static NSString* const net_log_detail = @"Documents/net.log";
+static NSString* const net_log_detail = @"Documents/logs";
 static NSString* const profiler = @"함수 프로파일러";
 static NSString* const profiler_detail = @"Documents/profile 폴더에 함수별 기록";
 }

@@ -536,10 +536,17 @@
         }
     }
     [self startLocation];
-    const std::string perfPath = [self.documentsPath stringByAppendingPathComponent:@"perf.log"].UTF8String;
-    std::remove(perfPath.c_str());  // one run per file
-    const std::string netPath = [self.documentsPath stringByAppendingPathComponent:@"net.log"].UTF8String;
-    std::remove(netPath.c_str());
+    // perf-<time>.log and net-<time>.log beside the session log in Documents/logs, with its time (the newest five of
+    // each are kept); the files the app wrote straight into Documents before are removed.
+    const std::string logsPath = [self.documentsPath stringByAppendingPathComponent:@"logs"].UTF8String;
+    std::string stamp = _logFile.stamp();
+    if (stamp.empty()) stamp = atlan::shell::log_stamp();
+    const std::string perfPath = perfLog ? atlan::shell::prepare_log(logsPath, "perf", stamp) : std::string();
+    const std::string netPath = networkLog ? atlan::shell::prepare_log(logsPath, "net", stamp) : std::string();
+    if (!perfPath.empty()) std::remove(perfPath.c_str());  // a second run under the same stamp starts its own file
+    if (!netPath.empty()) std::remove(netPath.c_str());
+    std::remove([self.documentsPath stringByAppendingPathComponent:@"perf.log"].UTF8String);
+    std::remove([self.documentsPath stringByAppendingPathComponent:@"net.log"].UTF8String);
     // A CAMetalLayer sublayer sized in native pixels; GL output is presented there.
     {
         const auto size = _surface.get();
@@ -575,12 +582,13 @@
         config,
         [perfPath, netPath, perfLog, networkLog, logFile = &_logFile](const std::string& line) {
             logFile->write(line);
-            // Performance lines are also kept in Documents/perf.log and network lines in Documents/net.log, which the
-            // Files app can open and share, when the launcher's developer settings ask for them.
+            // Performance lines are also kept in logs/perf-<time>.log and network lines in logs/net-<time>.log, which
+            // the Files app can open and share, when the launcher's developer settings ask for them.
             const bool network = line.starts_with("net ") || line.starts_with("http ") || line.starts_with("java online") ||
                                  line.starts_with("java MainActivity.IsConnected");
-            if ((perfLog && line.starts_with("perf ")) || (networkLog && network)) {
-                if (std::FILE* file = std::fopen((network ? netPath : perfPath).c_str(), "a")) {
+            const std::string& path = network ? netPath : perfPath;
+            if (!path.empty() && ((perfLog && line.starts_with("perf ")) || (networkLog && network))) {
+                if (std::FILE* file = std::fopen(path.c_str(), "a")) {
                     std::fputs(line.c_str(), file);
                     std::fputc('\n', file);
                     std::fclose(file);
