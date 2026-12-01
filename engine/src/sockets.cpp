@@ -409,6 +409,15 @@ void GuestSockets::install(ImportDispatcher& dispatcher) {
                 call.set_result(static_cast<std::uint32_t>(n));
                 return std::nullopt;
             }
+            if (errno == ENOTCONN && s->connected) {
+                // A connection the peer reset, whose error was already taken (by SO_ERROR): this host answers "not
+                // connected" where the guest's system reads the end of the stream. Give the guest what it knows.
+                s->receive_deadline.reset();
+                state->trace("recv " + s->peer + " ended: the peer reset the connection (sent=" + std::to_string(s->sent) + " received=" +
+                             std::to_string(s->received) + ")");
+                call.set_result(0);
+                return std::nullopt;
+            }
             if (errno != EAGAIN && errno != EWOULDBLOCK) {
                 const int error = errno;
                 s->receive_deadline.reset();

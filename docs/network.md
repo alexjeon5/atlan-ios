@@ -25,3 +25,8 @@
 서버 확인(2026-11-26): 이용약관 동의 뒤 지도 화면에서 교통정보 탭을 누르면 날씨·VMS·실시간 교통(`rtti`) HTTP 요청과 클라우드 설정·지도 타일 소켓 연결(수백 KB)이 모두 성공한다.
 
 헤드리스 확인: `ATLAN_INTERACTIVE_SECONDS=60 build/atlan-session "" DATA_ROOT`에서 `java online state connected`와 첫 `http GET … -> HTTP 200` 줄이 나온다. `network-tests`는 루프백 서버로 소켓 서비스와 HTTP 클라이언트를 검사한다.
+
+## 끊긴 연결의 수신 (2026-12-01)
+
+상대가 끊은(reset) 연결에서 오류가 이미 읽힌 뒤(`SO_ERROR`) `recv`를 부르면 리눅스는 0(스트림 끝)을 주고 Darwin은 `ENOTCONN`을 준다. 게스트는 리눅스용이므로, 연결됐던 소켓의 `ENOTCONN`은 0으로 넘기고 `net recv … ended: the peer reset the connection`을 남긴다. 실기기 로그에서 지도 CDN 연결 하나가 `recv … failed: Socket is not connected`로 끝난 뒤 게스트의 온라인 순서(opilink, evonline, 실시간 교통 `rtti/traffic.do`)가 통째로 멈췄다. 같은 날 서버에서는 같은 순서가 끝까지 갔다(CDN 주소가 달랐다). 0을 받은 게스트가 순서를 이어 가는지는 실기기에서 확인해야 한다.
+
