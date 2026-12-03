@@ -52,6 +52,26 @@ Result Runtime::step() noexcept {
             }
         }
     }
+    if (a32::key_is_thumb(cpu.pc) && a32::key_is_canonical(cpu.pc)) {
+        // Thumb-2 VFP: the integer core does not execute these either.
+        const std::uint32_t at = a32::key_pc(cpu.pc);
+        const auto* head = memory.translate(at, MemoryAccess::execute);
+        const auto* tail = head ? memory.translate(at + 2, MemoryAccess::execute) : nullptr;
+        if (head && tail) {
+            std::uint16_t first{}, second{};
+            std::memcpy(&first, head, 2);
+            std::memcpy(&second, tail, 2);
+            const auto done = vfp::execute_t32(cpu, memory, first, second, at);
+            switch (done.kind) {
+            case vfp::Execution::Kind::not_vfp: break;
+            case vfp::Execution::Kind::retired: return {Event::retired, 1};
+            case vfp::Execution::Kind::fault:
+                return {Event::memory_fault, 0, done.address, 0, done.access, done.alignment};
+            case vfp::Execution::Kind::unsupported:
+                return {Event::unsupported_instruction, 0, at, std::uint32_t{first} << 16 | second, MemoryAccess::execute, false, done.reason};
+            }
+        }
+    }
     MemoryAdapter adapter(memory, cpu);
     const auto result = a32::step_a32(cpu, adapter, a32::Profile{a32::FeatureSet{}});
     Event event;

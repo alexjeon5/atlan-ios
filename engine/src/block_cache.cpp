@@ -228,6 +228,7 @@ struct BlockRunner::Impl {
                     std::memcpy(&second, tail, 2);
                 }
                 length = wide ? 4 : 2;
+                if (wide && vfp::is_t32_vfp(first, second)) break;  // Runtime::step() executes it
                 insn = a32::decode_thumb(wide ? std::uint32_t{first} << 16 | second : std::uint32_t{first} << 16,
                                          a32::ItState{it}, profile);
             }

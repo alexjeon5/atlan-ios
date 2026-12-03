@@ -88,6 +88,12 @@ public:
     // byte[] host objects (the only array type modelled so far).
     [[nodiscard]] std::uint32_t new_byte_array(const std::vector<std::uint8_t>& bytes);
     [[nodiscard]] std::optional<std::vector<std::uint8_t>> byte_array(std::uint32_t handle) const;
+    // Raw value of an instance field the guest looked up (GetFieldID) on a host object; 0 if never set,
+    // nullopt if the object is not a host object or the guest never asked for that field.
+    [[nodiscard]] std::optional<std::uint64_t> field_value(std::uint32_t object, const std::string& name) const;
+    // Sets such a field from the host (a Java caller filling inputs before a native call). False if the
+    // object is not a host object or the guest never looked the field up.
+    bool set_field_value(std::uint32_t object, const std::string& name, std::uint64_t value);
     // Counts of what the guest passed to NewStringUTF, by raw byte content (no text is kept).
     // Tells whether an app hands over UTF-8 or CP949 bytes; independent of Config::guest_chars.
     struct StringInputStats {

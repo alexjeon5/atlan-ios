@@ -154,6 +154,30 @@ std::optional<std::vector<std::uint8_t>> JavaBootstrap::byte_array(std::uint32_t
         return std::nullopt;
     return state_->byte_arrays[(handle - array_handle_base) / 4 - 1];
 }
+std::optional<std::uint64_t> JavaBootstrap::field_value(std::uint32_t object, const std::string& name) const {
+    if (object < object_handle_base + 4 || (object - object_handle_base) % 4 != 0 || (object - object_handle_base) / 4 > state_->objects.size())
+        return std::nullopt;
+    const auto slot = (object - object_handle_base) / 4 - 1;
+    for (std::size_t i = 0; i < state_->members.size(); ++i) {
+        const auto& m = state_->members[i];
+        if (m.kind != Member::Kind::field || m.name != name || m.class_name != state_->objects[slot]) continue;
+        const auto found = state_->fields[slot].find(member_handle_base + 4 * static_cast<std::uint32_t>(i + 1));
+        return found == state_->fields[slot].end() ? 0 : found->second;
+    }
+    return std::nullopt;
+}
+bool JavaBootstrap::set_field_value(std::uint32_t object, const std::string& name, std::uint64_t value) {
+    if (object < object_handle_base + 4 || (object - object_handle_base) % 4 != 0 || (object - object_handle_base) / 4 > state_->objects.size())
+        return false;
+    const auto slot = (object - object_handle_base) / 4 - 1;
+    for (std::size_t i = 0; i < state_->members.size(); ++i) {
+        const auto& m = state_->members[i];
+        if (m.kind != Member::Kind::field || m.name != name || m.class_name != state_->objects[slot]) continue;
+        state_->fields[slot][member_handle_base + 4 * static_cast<std::uint32_t>(i + 1)] = value;
+        return true;
+    }
+    return false;
+}
 const std::string& JavaBootstrap::invoke_name(std::size_t slot) { return invoke_names().at(slot); }
 const std::string& JavaBootstrap::native_name(std::size_t slot) { return native_names().at(slot); }
 

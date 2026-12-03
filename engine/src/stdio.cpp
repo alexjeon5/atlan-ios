@@ -271,7 +271,8 @@ void GuestStdio::install(ImportDispatcher& dispatcher) {
             return "open path is unreadable, empty or too long";
         const auto flags = call.arg(1);
         const auto access = flags & 3;
-        if (access == 3 || (flags & ~std::uint32_t{03 | 0100 | 0200 | 01000 | 02000 | 02000000}) != 0)
+        // O_DSYNC (010000) and O_SYNC (04010000) only ask for durability; they are accepted and ignored.
+        if (access == 3 || (flags & ~std::uint32_t{03 | 0100 | 0200 | 01000 | 02000 | 010000 | 02000000 | 04000000}) != 0)
             return "open flags 0x" + std::to_string(flags) + " are not supported";
         if (!resolve(path, host)) { if (trace_) trace_(path, "open", false); return fail(call, guest_eacces, "open"); }
         int host_flags = access == 0 ? O_RDONLY : access == 1 ? O_WRONLY : O_RDWR;

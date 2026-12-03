@@ -143,9 +143,10 @@ Image load(std::span<const std::byte> file, const Options& options) {
         else if (!tags.emplace(tag, value).second) fail("duplicate dynamic tag");
     }
     if (!terminated) fail("unterminated dynamic table");
-    for (const auto tag : {7U, 8U, 9U, 22U, 0x6000000fU, 0x60000010U, 0x60000011U,
-                           0x60000012U, 0x6ffffff0U, 0x6ffffffeU, 0x6ffffffcU})
-        if (tags.contains(tag)) fail("unsupported relocation or versioning feature");
+    // Symbol versions (VERSYM/VERDEF/VERNEED) are ignored: imports bind by name, as Bionic's
+    // loader did before API 23, and the names in .dynstr carry no version suffix.
+    for (const auto tag : {7U, 8U, 9U, 22U, 0x6000000fU, 0x60000010U, 0x60000011U, 0x60000012U})
+        if (tags.contains(tag)) fail("unsupported relocation feature");
     if ((tags.contains(30) && (tags.at(30) & (4U | 16U)) != 0)) fail("text relocations or static TLS unsupported");
     const auto required = [&](std::uint32_t tag) {
         if (!tags.contains(tag)) fail("missing dynamic tag " + std::to_string(tag));

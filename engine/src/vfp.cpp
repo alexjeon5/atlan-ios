@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "atlan/vfp.hpp"
+#include "cpu/arm64/aarch32/decode_types.hpp"
 #include "cpu/arm64/aarch32/guest_key.hpp"
 #include "cpu/arm64/aarch32/semantics.hpp"
 #include <array>
@@ -395,6 +396,23 @@ Execution execute_a32(CpuState& cpu, Memory& memory, std::uint32_t w, std::uint3
         out = transfer(cpu, memory, w, pc);
     }
     if (out.kind == Kind::retired) cpu.pc = a32::a32_key(pc + 4);
+    return out;
+}
+bool is_t32_vfp(std::uint16_t first, std::uint16_t second) noexcept {
+    return first >= 0xec00 && first < 0xef00 && (second >> 9 & 7) == 5;
+}
+Execution execute_t32(CpuState& cpu, Memory& memory, std::uint16_t first, std::uint16_t second,
+                      std::uint32_t pc) noexcept {
+    if (!is_t32_vfp(first, second)) return {};
+    const a32::ItState it{cpu.a32_itstate};
+    std::uint32_t word = std::uint32_t{first} << 16 | second;  // top nibble 0xE reads as AL
+    if (it.active()) word = (word & 0x0fffffffU) | std::uint32_t{it.cond()} << 28;
+    // A32 reads the PC as pc + 8, T32 as Align(pc + 4, 4): pc - 4 gives the T32 base.
+    auto out = execute_a32(cpu, memory, word, pc - 4);
+    if (out.kind == Kind::retired) {
+        cpu.pc = a32::t32_key(pc + 4);
+        cpu.a32_itstate = it.advance().bits();
+    }
     return out;
 }
 }

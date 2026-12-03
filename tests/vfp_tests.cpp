@@ -124,6 +124,30 @@ void explicit_limits() {
     check(r.step().event == atlan::Event::retired && r.pc() == 0x1010, "failed condition retires without executing");
 }
 }
+// Thumb-2 VFP: same encodings as A32 under cond AL, condition from ITSTATE, PC-relative base Align(pc + 4, 4).
+void thumb_forms() {
+    // vmov s0,r0; vmov s1,r1; vadd.f32 s4,s0,s1; vmov r2,s4; cmp r0,r0; it ne; vmov r3,s4 (skipped);
+    // vldr s6,[pc,#4]; b.n over a nop and the literal; .word 0x41200000 (10.0f, at 0x1020); vmov r4,s6
+    constexpr std::array<std::uint16_t, 21> halves{0xee00, 0x0a10, 0xee00, 0x1a90, 0xee30, 0x2a20, 0xee12, 0x2a10,
+                                                   0x4280, 0xbf18, 0xee12, 0x3a10, 0xed9f, 0x3a01, 0xe002, 0xbf00,
+                                                   0x0000, 0x4120, 0xee13, 0x4a10, 0xbf00};
+    atlan::Runtime r;
+    r.memory.map(0x1000, 0x1000, atlan::Permissions::read_write);
+    for (std::size_t i = 0; i < halves.size(); ++i) {
+        const std::array<std::byte, 2> b{std::byte(halves[i] & 255), std::byte(halves[i] >> 8)};
+        check(r.memory.write(0x1000 + 2 * static_cast<std::uint32_t>(i), b), "load thumb program");
+    }
+    r.memory.protect(0x1000, 0x1000, atlan::Permissions::read_execute);
+    r.cpu.registers[0] = 0x40c00000; r.cpu.registers[1] = 0x3fc00000;  // 6.0f, 1.5f
+    r.start(0x1001);
+    run(r, 4);
+    check(r.cpu.registers[2] == 0x40f00000, "thumb vadd.f32 6+1.5");
+    check(r.thumb() && r.pc() == 0x1010, "thumb VFP advances by four bytes");
+    run(r, 3);
+    check(r.cpu.registers[3] == 0 && r.pc() == 0x1018, "thumb VFP in a failing IT slot is skipped");
+    run(r, 3);
+    check(r.cpu.registers[4] == 0x41200000, "thumb vldr reads its literal at Align(pc + 4, 4)");
+}
 int main() {
     try {
         single_precision();
@@ -131,6 +155,7 @@ int main() {
         compare_and_status();
         memory_forms();
         explicit_limits();
+        thumb_forms();
     } catch (const std::exception& error) {
         std::cerr << "vfp test failed: " << error.what() << '\n';
         return 1;
