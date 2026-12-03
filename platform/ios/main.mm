@@ -454,6 +454,13 @@
     // Its app button on the map (SND_FUNCTION_APP_BTN) with the app Turbo GPS registered (FunctionInfo.TURBOGPS): the
     // unit's home screen passes it on and Turbo GPS comes to the front.
     if (message == 0x35 && param == 10) { [self openTurboGPS]; return; }
+    // The navigation has started (SND_NAVI_INIT): with the user's Turbo GPS at hand its app button on the map is
+    // Turbo GPS's, as the unit's launcher service (FAL) sets it at start-up; Turbo GPS itself sets it again whenever it
+    // steps back (MainActivity$4).
+    if (message == 0x11) {
+        if (self.turboGPSPackage && _adapter) _adapter->send_message(0x42a, 10);  // REC_FUNC_APP_BTN, FunctionInfo.TURBOGPS
+        return;
+    }
     [_turboGPS atlanMessage:message param:param data:data];
 }
 
@@ -673,7 +680,7 @@
     };
     // The app's messages to the unit's other apps: Turbo GPS reads its turn and camera boxes from them.
     app.on_message = [weakSelf](std::uint32_t message, std::int32_t param, const std::vector<std::uint8_t>& bytes) {
-        if (message != 0x35 && message != 0x64 && message != 0x65 && message != 0x13) return;  // the ones Turbo GPS takes
+        if (message != 0x35 && message != 0x64 && message != 0x65 && message != 0x13 && message != 0x11) return;  // what Turbo GPS takes
         NSData* data = [NSData dataWithBytes:bytes.data() length:bytes.size()];
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf atlanMessage:message param:param data:data]; });
     };

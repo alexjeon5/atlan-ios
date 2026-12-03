@@ -8,6 +8,7 @@
 #include <string>
 
 using namespace atlan::shell::android;
+using LayoutSize = atlan::shell::android::Size;  // MacTypes has a Size too
 using atlan::turbogps::Drawable;
 
 namespace {
@@ -359,7 +360,7 @@ AndroidNodeView* node_of(const View& view) {
     }
     if (view.container == Container::none) {
         __weak AndroidNodeView* weakNode = node;
-        view.content = [weakNode](float max_width) -> Size {
+        view.content = [weakNode](float max_width) -> LayoutSize {
             AndroidNodeView* n = weakNode;
             if (!n) return {};
             const CGSize s = [n contentSizeForWidth:max_width];
