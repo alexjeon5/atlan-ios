@@ -62,22 +62,6 @@ static NSString* const pick_map_folder = @"지도 폴더 선택";
 
 // Turbo GPS
 static NSString* const turbo_gps = @"Turbo GPS";
-static NSString* const kmh = @"km/h";
-static NSString* const gps_fix = @"GPS 수신";
-static NSString* const gps_searching = @"GPS 찾는 중";
-static NSString* const gps_denied = @"위치 권한 없음";
-static NSString* const gps_accuracy = @"정확도";
-static NSString* const gps_altitude = @"고도";
-static NSString* const gps_course = @"진행 방향";
-static NSString* const gps_position = @"위치";
-static NSString* const north = @"북";
-static NSString* const north_east = @"북동";
-static NSString* const east = @"동";
-static NSString* const south_east = @"남동";
-static NSString* const south = @"남";
-static NSString* const south_west = @"남서";
-static NSString* const west = @"서";
-static NSString* const north_west = @"북서";
 
 // Settings tabs
 static NSString* const tab_general = @"일반";
