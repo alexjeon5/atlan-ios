@@ -340,20 +340,23 @@ bool is_package(std::span<const std::byte> head, std::uint64_t file_size) {
     return starts_zip(head) || dat_payload(head, file_size).has_value();
 }
 
+// The APK inside a package file: the file itself, or the decoded payload of a .dat (kept in `decoded`), whose header
+// version bytes go to `version`.
+std::span<const std::byte> package_zip(std::span<const std::byte> file, std::vector<std::byte>& decoded, std::string& version) {
+    if (starts_zip(file)) return file;
+    const auto size = dat_payload(file, file.size());
+    if (!size) fail("not an APK or an encoded .dat package");
+    decoded.assign(file.begin() + dat_header, file.begin() + static_cast<std::ptrdiff_t>(dat_header + *size));
+    // The app's DatToApk: every byte of whole 4-byte groups is XORed with the key; a tail of 1-3 bytes is plain.
+    for (std::size_t i = 0; i < decoded.size() / 4 * 4; ++i) decoded[i] ^= file[i % 4];
+    for (unsigned i = 4; i < 8; ++i) version += (i > 4 ? "." : "") + std::to_string(std::to_integer<unsigned>(file[i]));
+    return decoded;
+}
+
 GuestPackage open_package(std::span<const std::byte> file) {
     GuestPackage package;
     std::vector<std::byte> decoded;
-    std::span<const std::byte> zip = file;
-    if (!starts_zip(file)) {
-        const auto size = dat_payload(file, file.size());
-        if (!size) fail("not an APK or an encoded .dat package");
-        decoded.assign(file.begin() + dat_header, file.begin() + static_cast<std::ptrdiff_t>(dat_header + *size));
-        // The app's DatToApk: every byte of whole 4-byte groups is XORed with the key; a tail of 1-3 bytes is plain.
-        for (std::size_t i = 0; i < decoded.size() / 4 * 4; ++i) decoded[i] ^= file[i % 4];
-        for (unsigned i = 4; i < 8; ++i)
-            package.version += (i > 4 ? "." : "") + std::to_string(std::to_integer<unsigned>(file[i]));
-        zip = decoded;
-    }
+    const auto zip = package_zip(file, decoded, package.version);
     const auto entries = central_directory(zip);
     const auto version = std::find_if(entries.begin(), entries.end(), [](const Entry& e) { return e.name == "assets/version.txt"; });
     if (version != entries.end() && version->size <= 64) {
@@ -377,6 +380,19 @@ GuestPackage open_package(std::span<const std::byte> file) {
         }
     }
     return package;
+}
+
+std::vector<std::byte> open_package_library(std::span<const std::byte> file, std::string_view file_name) {
+    std::vector<std::byte> decoded;
+    std::string version;
+    const auto zip = package_zip(file, decoded, version);
+    const auto entries = central_directory(zip);
+    for (const char* abi : {"armeabi-v7a", "armeabi"}) {
+        const std::string wanted = std::string("lib/") + abi + "/" + std::string(file_name);
+        const auto found = std::find_if(entries.begin(), entries.end(), [&](const Entry& e) { return e.name == wanted; });
+        if (found != entries.end()) return extract(zip, *found);
+    }
+    fail("package has no 32-bit ARM " + std::string(file_name));
 }
 
 std::string find_package(const std::string& data_root) {

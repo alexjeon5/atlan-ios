@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // The guest app as the user installs it: an APK, or the copy the app keeps in its data folder (ATLAN/APP/atlan.dat,
@@ -25,6 +26,9 @@ inline bool is_package(std::span<const std::byte> file) { return is_package(file
 
 // Takes the ARM32 native library out of a whole package file. Throws std::runtime_error naming what is wrong.
 GuestPackage open_package(std::span<const std::byte> file);
+// One named 32-bit ARM library (lib/armeabi-v7a/ preferred over lib/armeabi/) out of a whole package file, for packages
+// with several libraries. Throws std::runtime_error when it is missing.
+std::vector<std::byte> open_package_library(std::span<const std::byte> file, std::string_view file_name);
 
 // The package in a data root: the newest of ATLAN/APP/atlan.dat, ATLAN/APP/*.apk and ATLAN/*.apk (folder and file
 // names in any case) that is a package. Empty when there is none.

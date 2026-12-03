@@ -10,6 +10,7 @@
   <key>CFBundleShortVersionString</key><string>${MACOSX_BUNDLE_SHORT_VERSION_STRING}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>UILaunchScreen</key><dict/>
+  <key>NSCameraUsageDescription</key><string>차선 이탈 경고에 뒷면 카메라를 사용합니다.</string>
   <key>NSLocationWhenInUseUsageDescription</key><string>현재 위치를 지도와 길안내에 사용합니다.</string>
   <key>UIFileSharingEnabled</key><true/>
   <key>LSSupportsOpeningDocumentsInPlace</key><true/>

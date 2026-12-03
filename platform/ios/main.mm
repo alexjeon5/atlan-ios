@@ -7,6 +7,8 @@
 #include "atlan/gl_margin.hpp"
 #import "adapters/atlan/ios/launcher_settings.h"
 #import "adapters/atlan/ios/launcher_view_controller.h"
+#import "adapters/adas/ios/lane_watch.h"
+#include "adapters/adas/lane_departure.hpp"
 #import <QuartzCore/CAMetalLayer.h>
 #include "adapters/atlan/atlan_adapter.hpp"
 #include "atlan/demo.hpp"
@@ -57,6 +59,7 @@
     BOOL _landscape;                           // locked to landscape: the navigation runs or is about to
     BOOL _startPending;                        // start the navigation once the screen has turned to landscape
     BOOL _stopped;                             // a run stopped by itself; the app has to be opened again
+    LaneWatch* _laneWatch;                     // lane departure warning while the navigation runs (launcher setting)
 }
 
 // A file that belongs to the app build: the one the app carries (a build that brings its own, docs/ios.md), which
@@ -132,6 +135,7 @@
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     [self layoutSurface];
+    if (_laneWatch) _laneWatch.orientation = self.view.window.windowScene.interfaceOrientation;
     [self startIfLandscape];
 }
 
@@ -305,6 +309,7 @@
     out.speed_accuracy_mps = fix.speedAccuracy;
     out.course_accuracy_deg = fix.courseAccuracy;
     _input.push(out);
+    [_laneWatch updateSpeed:fix.speed >= 0 ? fix.speed * 3.6 : -1];
 }
 - (void)locationManager:(CLLocationManager*)manager didFailWithError:(NSError*)error {
     if (error.code == kCLErrorLocationUnknown) return;
@@ -395,6 +400,37 @@
     [self layoutSurface];  // the notch inset may have been switched
     atlan::AppleAudioSink::set_duck_others(LauncherSettings.shared.duckOthers);
     [self applyLocationSource];  // the developer setting's fixed position, switched on or off or moved
+    [self applyLaneWatch];
+}
+
+// The ADAS app's package: App/ADAS.dat beside the ATLAN folder in use (in Documents, or next to a picked folder).
+- (NSString*)adasPackage {
+    NSString* folder = LauncherSettings.shared.atlanFolder;
+    for (NSString* root in @[folder.length ? folder.stringByDeletingLastPathComponent : @"", self.documentsPath]) {
+        if (!root.length) continue;
+        const std::string path = atlan::adas::find_package(root.UTF8String);
+        if (!path.empty()) return [NSString stringWithUTF8String:path.c_str()];
+    }
+    return nil;
+}
+
+// Lane departure warning runs with the navigation when the launcher setting is on and the ADAS package is there.
+- (void)applyLaneWatch {
+    const BOOL wanted = LauncherSettings.shared.laneWarning && self.running;
+    if (!wanted) {
+        if (_laneWatch) { [_laneWatch stop]; _laneWatch = nil; [self note:@"lane watch off"]; }
+        return;
+    }
+    if (_laneWatch) return;
+    NSString* package = self.adasPackage;
+    if (!package) { [self note:@"lane watch: no App/ADAS.dat"]; return; }
+    __weak ShellViewController* weakSelf = self;
+    _laneWatch = [[LaneWatch alloc] initWithPackage:package log:^(NSString* line) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf note:line]; });
+    }];
+    _laneWatch.orientation = self.view.window.windowScene.interfaceOrientation;
+    [_laneWatch start];
+    [self note:[NSString stringWithFormat:@"lane watch on: %@", package.lastPathComponent]];
 }
 
 // Posted on any thread.
@@ -469,6 +505,7 @@
     if (self.running || !_session) return;
     [_watch invalidate];
     _watch = nil;
+    [self applyLaneWatch];  // the camera goes off with the run
     // A run that stopped on its own is not started again in this process: a second guest session after a stop has
     // crashed the app. The launcher offers to close the app instead; opening it again starts cleanly.
     _stopped = YES;
@@ -597,6 +634,7 @@
         });
     if (!_session->start()) { [self note:@"thread start failed"]; return; }
     [self applyFramePolicy];
+    [self applyLaneWatch];
     UIApplication.sharedApplication.idleTimerDisabled = YES;  // a navigation screen stays on without touches
     [_watch invalidate];
     _watch = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer*) { [weakSelf watchSession]; }];

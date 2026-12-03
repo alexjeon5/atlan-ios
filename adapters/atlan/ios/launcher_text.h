@@ -102,10 +102,13 @@ static NSString* const notch_map = @"노치 밑 지도";
 static NSString* const notch_map_detail = @"노치 여백에 지도를 이어 그립니다";
 static NSString* const section_sound = @"소리";
 static NSString* const section_heat = @"발열";
+static NSString* const section_assist = @"주행 보조";
 static NSString* const steady_frames = @"직진 중 프레임 낮추기";
 static NSString* const steady_frames_detail = @"곧은 길을 일정한 속도로 달릴 때 초당 10장";
 static NSString* const efficient_cores = @"저전력 코어 우선";
 static NSString* const efficient_cores_detail = @"화면이 느려질 수 있습니다 · 다음 실행부터";
+static NSString* const lane_warning = @"차선 이탈 경고";
+static NSString* const lane_warning_detail = @"뒷면 카메라 · 60km/h 이상";
 static NSString* const duck = @"안내 음성 때 다른 앱 소리 줄이기";
 static NSString* const duck_detail = @"음악은 그대로 재생되고 안내가 나올 때만 작아집니다";
 

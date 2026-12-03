@@ -10,7 +10,8 @@ set(ATLAN_LAUNCHER_SOURCES
   ../../adapters/atlan/ios/launcher_settings.mm
   ../../adapters/atlan/ios/launcher_style.mm
   ../../adapters/atlan/ios/launcher_verified.mm
-  ../../adapters/atlan/ios/launcher_view_controller.mm)
+  ../../adapters/atlan/ios/launcher_view_controller.mm
+  ../../adapters/adas/ios/lane_watch.mm)
 # A build that carries the user's own files (a local Mac or a private repository's CI; never a public artifact):
 # -DATLAN_IOS_APP_FILES=FOLDER copies FOLDER's native.sig and input.cfg into the app, which uses them in place of
 # the ones in Documents, and its icon PNGs (the names tools/inject_app_icon.py lists) with the Info.plist keys for them.
@@ -43,7 +44,7 @@ if(ATLAN_IOS_APP_FILES)
 endif()
 add_executable(AtlanRuntime MACOSX_BUNDLE main.mm ${ATLAN_LAUNCHER_SOURCES} ${ATLAN_APP_FILES} ../apple/metal_gl_backend.mm ../apple/apple_network.mm)
 target_include_directories(AtlanRuntime PRIVATE ../apple)
-target_link_libraries(AtlanRuntime PRIVATE atlan_adapter atlan_apple_audio "-framework UIKit" "-framework CoreGraphics" "-framework CoreText" "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework UniformTypeIdentifiers" "-framework CoreLocation" "-framework Network")
+target_link_libraries(AtlanRuntime PRIVATE atlan_adapter atlan_adas atlan_apple_audio "-framework AVFoundation" "-framework Accelerate" "-framework CoreMedia" "-framework CoreVideo" "-framework UIKit" "-framework CoreGraphics" "-framework CoreText" "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework UniformTypeIdentifiers" "-framework CoreLocation" "-framework Network")
 target_compile_options(AtlanRuntime PRIVATE -fobjc-arc -Wall -Wextra -Werror)
 set_target_properties(AtlanRuntime PROPERTIES
   MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"

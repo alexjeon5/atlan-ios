@@ -21,6 +21,7 @@ extern NSNotificationName const LauncherSettingsDidChange;
 @property(nonatomic) BOOL duckOthers;      // lower other apps' audio while a voice prompt plays
 @property(nonatomic) BOOL steadyFrames;    // fewer frames on a steady drive (straight, even speed)
 @property(nonatomic) BOOL efficientCores;  // the guest thread runs at utility priority (efficiency cores, lower clock)
+@property(nonatomic) BOOL laneWarning;     // lane departure warning from the back camera (the ADAS app's library)
 @property(nonatomic) BOOL sessionLog;
 @property(nonatomic) BOOL perfLog;
 @property(nonatomic) BOOL networkLog;
