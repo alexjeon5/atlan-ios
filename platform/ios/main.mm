@@ -9,6 +9,8 @@
 #import "adapters/atlan/ios/launcher_view_controller.h"
 #import "adapters/adas/ios/lane_watch.h"
 #include "adapters/adas/lane_departure.hpp"
+#import "adapters/turbogps/ios/turbogps_view_controller.h"
+#include "adapters/turbogps/turbogps_package.hpp"
 #import <QuartzCore/CAMetalLayer.h>
 #include "adapters/atlan/atlan_adapter.hpp"
 #include "atlan/demo.hpp"
@@ -29,7 +31,7 @@
 #include <pthread/qos.h>
 #include <vector>
 
-@interface ShellViewController : UIViewController <CLLocationManagerDelegate, LauncherDelegate>
+@interface ShellViewController : UIViewController <CLLocationManagerDelegate, LauncherDelegate, TurboGPSHost>
 @property(nonatomic, readonly) BOOL running;  // a guest session is running
 @end
 
@@ -60,6 +62,9 @@
     BOOL _startPending;                        // start the navigation once the screen has turned to landscape
     BOOL _stopped;                             // a run stopped by itself; the app has to be opened again
     LaneWatch* _laneWatch;                     // lane departure warning while the navigation runs (launcher setting)
+    std::shared_ptr<atlan::shell::AtlanAdapter> _adapter;  // the running app's adapter (messages to and from it)
+    TurboGPSViewController* _turboGPS;         // Turbo GPS while it lives (shown, or behind the navigation)
+    BOOL _atlanHidden;                         // Turbo GPS told the navigation to step back (REC_SCREEN_SIZE 2)
 }
 
 // A file that belongs to the app build: the one the app carries (a build that brings its own, docs/ios.md), which
@@ -389,7 +394,13 @@
 
 - (void)launcherWantsNavigation:(LauncherViewController*)launcher {
     (void)launcher;
-    if (self.running) { [self dismissViewControllerAnimated:YES completion:nil]; return; }
+    if (self.running) {
+        // Back to the map after Turbo GPS sent the navigation behind it: the unit's home screen asks it forward.
+        if (_atlanHidden && _adapter) _adapter->send_message(0x3e8, 0);  // REC_SCREEN_SIZE full
+        _atlanHidden = NO;
+        [self dismissViewControllerAnimated:YES completion:nil];
+        return;
+    }
     if (_stopped) { exit(0); }
     [self startInLandscape];
     __weak ShellViewController* weakSelf = self;
@@ -403,7 +414,8 @@
     [self applyLaneWatch];
 }
 
-// The ADAS app's package: App/ADAS.dat beside the ATLAN folder in use (in Documents, or next to a picked folder).
+// The ADAS app's package: App/ADAS.dat beside the ATLAN folder in use (in Documents, or next to a picked folder), or
+// the one a build carries.
 - (NSString*)adasPackage {
     NSString* folder = LauncherSettings.shared.atlanFolder;
     for (NSString* root in @[folder.length ? folder.stringByDeletingLastPathComponent : @"", self.documentsPath]) {
@@ -411,7 +423,7 @@
         const std::string path = atlan::adas::find_package(root.UTF8String);
         if (!path.empty()) return [NSString stringWithUTF8String:path.c_str()];
     }
-    return nil;
+    return [NSBundle.mainBundle pathForResource:@"ADAS.dat" ofType:nil];
 }
 
 // Lane departure warning runs with the navigation when the launcher setting is on and the ADAS package is there.
@@ -431,6 +443,98 @@
     _laneWatch.orientation = self.view.window.windowScene.interfaceOrientation;
     [_laneWatch start];
     [self note:[NSString stringWithFormat:@"lane watch on: %@", package.lastPathComponent]];
+}
+
+#pragma mark Turbo GPS
+
+// The data set's ATLAN folder (the navigation's pictures are under it).
+- (NSString*)atlanFolder {
+    NSString* folder = LauncherSettings.shared.atlanFolder;
+    return folder.length ? folder : [self.documentsPath stringByAppendingPathComponent:@"ATLAN"];
+}
+
+// The user's TurboGPS.dat: App/TurboGPS.dat of the SD card the ATLAN folder came from, one in Documents, or the one a
+// build carries.
+- (NSString*)turboGPSPackage {
+    const std::string path = atlan::turbogps::find_package({self.atlanFolder.UTF8String ?: "", self.documentsPath.UTF8String});
+    if (!path.empty()) return [NSString stringWithUTF8String:path.c_str()];
+    return [NSBundle.mainBundle pathForResource:@"TurboGPS.dat" ofType:nil];
+}
+
+- (BOOL)launcherHasTurboGPS:(LauncherViewController*)launcher {
+    (void)launcher;
+    return self.turboGPSPackage != nil;
+}
+
+- (void)launcherWantsTurboGPS:(LauncherViewController*)launcher {
+    (void)launcher;
+    [self openTurboGPS];
+}
+
+// Turbo GPS over whatever shows (the launcher, or the navigation when its own app button asked for it).
+- (void)openTurboGPS {
+    if (!_turboGPS) {
+        NSString* path = self.turboGPSPackage;
+        if (!path) return;
+        _turboGPS = [[TurboGPSViewController alloc] initWithPackagePath:path host:self];
+        if (!_turboGPS) { [self note:@"turbogps: package unreadable"]; return; }
+        [self note:[@"turbogps: " stringByAppendingString:path.lastPathComponent]];
+    }
+    UIViewController* top = self;
+    while (top.presentedViewController) top = top.presentedViewController;
+    if (top == _turboGPS) return;
+    _turboGPS.landscapeOnly = YES;
+    [self setLandscape:YES];
+    [top presentViewController:_turboGPS animated:YES completion:nil];
+}
+
+// A message of the navigation app to the unit's other apps (main thread).
+- (void)atlanMessage:(std::uint32_t)message param:(std::int32_t)param data:(NSData*)data {
+    // Its app button on the map (SND_FUNCTION_APP_BTN) with the app Turbo GPS registered (FunctionInfo.TURBOGPS): the
+    // unit's home screen passes it on and Turbo GPS comes to the front.
+    if (message == 0x35 && param == 10) { [self openTurboGPS]; return; }
+    // The navigation has started (SND_NAVI_INIT): with the user's Turbo GPS at hand its app button on the map is
+    // Turbo GPS's, as the unit's launcher service (FAL) sets it at start-up; Turbo GPS itself sets it again whenever it
+    // steps back (MainActivity$4).
+    if (message == 0x11) {
+        if (self.turboGPSPackage && _adapter) _adapter->send_message(0x42a, 10);  // REC_FUNC_APP_BTN, FunctionInfo.TURBOGPS
+        return;
+    }
+    [_turboGPS atlanMessage:message param:param data:data];
+}
+
+- (BOOL)turboGPSAtlanRunning { return self.running; }
+
+- (void)turboGPSSendToAtlan:(std::uint32_t)message param:(std::int32_t)param {
+    if (!_adapter || !self.running) return;
+    if (message == 0x3e8) _atlanHidden = param != 0;  // REC_SCREEN_SIZE
+    _adapter->send_message(message, param);
+}
+
+// The navigation names its pictures by its own paths (ROOTPATH/ATLAN/...): the same file under the data set's folder.
+- (NSString*)turboGPSHostPathForGuestPath:(NSString*)path {
+    const NSRange found = [path rangeOfString:@"/atlan/" options:NSCaseInsensitiveSearch | NSBackwardsSearch];
+    if (found.location == NSNotFound) return nil;
+    return [self.atlanFolder stringByAppendingPathComponent:[path substringFromIndex:NSMaxRange(found)]];
+}
+
+- (void)turboGPSShowAtlan {
+    _atlanHidden = NO;
+    if (self.running) { [self dismissViewControllerAnimated:YES completion:nil]; return; }
+    if (_launcher) [self launcherWantsNavigation:_launcher];
+}
+
+- (void)turboGPSShowHome {
+    __weak ShellViewController* weakSelf = self;
+    UIViewController* presenter = _turboGPS.presentingViewController;
+    if (!presenter) { [self showLauncher]; return; }
+    [presenter dismissViewControllerAnimated:YES completion:^{ [weakSelf showLauncher]; }];
+}
+
+- (void)turboGPSFinished {
+    TurboGPSViewController* finished = _turboGPS;
+    _turboGPS = nil;
+    (void)finished;
 }
 
 // Posted on any thread.
@@ -614,7 +718,14 @@
     app.on_home = [weakSelf] {
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf showLauncher]; });
     };
-    config.adapter = std::make_shared<atlan::shell::AtlanAdapter>(std::move(app));
+    // The app's messages to the unit's other apps: Turbo GPS reads its turn and camera boxes from them.
+    app.on_message = [weakSelf](std::uint32_t message, std::int32_t param, const std::vector<std::uint8_t>& bytes) {
+        if (message != 0x35 && message != 0x64 && message != 0x65 && message != 0x13 && message != 0x11) return;  // what Turbo GPS takes
+        NSData* data = [NSData dataWithBytes:bytes.data() length:bytes.size()];
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf atlanMessage:message param:param data:data]; });
+    };
+    _adapter = std::make_shared<atlan::shell::AtlanAdapter>(std::move(app));
+    config.adapter = _adapter;
     _session = std::make_unique<atlan::shell::GuestSession>(
         config,
         [perfPath, netPath, perfLog, networkLog, logFile = &_logFile](const std::string& line) {

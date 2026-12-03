@@ -31,7 +31,7 @@ Linux ARM64에서 CPU 코어를 실행한 결과는 iOS 기기 검증을 대체�
 
 CI는 `Release-iphoneos` 앱을 `Payload/`로 압축한 서명 없는 IPA(`atlan-runtime-ios-unsigned`)를 아티팩트로 올린다. 사이드로딩 도구(iloader 등)로 서명·설치한다.
 
-공개 빌드에는 앱 아이콘과 앱별 파일(`native.sig`, `input.cfg`)이 없다. 원본 앱에서 나온 것이라 저장소 밖(`private/`)에 둔다. 앱은 두 파일을 앱 번들에서 먼저 찾고(앱과 함께 갱신되는 쪽), 번들에 없으면 Documents의 것을 쓴다. 그래서 개인용으로는 파일을 함께 넣은 IPA 하나를 만들 수 있다. 그런 IPA는 개인 사용 전용이고 공개 릴리스나 공개 아티팩트로 올리지 않는다.
+공개 빌드에는 앱 아이콘과 앱별 파일(`native.sig`, `input.cfg`)이 없다. 원본 앱에서 나온 것이라 저장소 밖(`private/`)에 둔다. 앱은 두 파일을 앱 번들에서 먼저 찾고(앱과 함께 갱신되는 쪽), 번들에 없으면 Documents의 것을 쓴다. `ADAS.dat`, `TurboGPS.dat`는 반대로 Documents(데이터 폴더 옆 `App/`)의 것을 먼저 쓰고, 없으면 번들의 것을 쓴다. 그래서 개인용으로는 파일을 함께 넣은 IPA 하나를 만들 수 있다. 그런 IPA는 개인 사용 전용이고 공개 릴리스나 공개 아티팩트로 올리지 않는다.
 
 - 만들어진 IPA에 넣기(리눅스에서도 됨, 서명 전): `tools/inject_app_icon.py IN.ipa ICON --file private/native.sig --file private/input.cfg -o OUT.ipa`. ICON은 크기별 PNG 폴더나 정사각형 PNG 하나(Pillow 필요)이고, `-`를 주면 파일만 넣는다.
 - 빌드할 때 넣기(로컬 맥, 비공개 저장소의 CI): CMake에 `-DATLAN_IOS_APP_FILES=폴더`. 폴더의 `native.sig`, `input.cfg`와 아이콘 PNG 다섯 개(`inject_app_icon.py`의 `ICON_FILES` 이름, 다섯 개가 다 있을 때만)를 번들에 넣고 Info.plist에 아이콘 키를 더한다. 옵션이 없으면 지금의 공개 빌드와 같다.
