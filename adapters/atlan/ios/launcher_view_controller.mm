@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "launcher_view_controller.h"
+#import "gps_dashboard_view_controller.h"
 #import "launcher_kit.h"
 #import "launcher_settings.h"
 #import "launcher_style.h"
@@ -563,21 +564,23 @@ std::string fingerprint(const AtlanDataStatus& s) {
     forControlEvents:UIControlEventTouchUpInside];
     UIButton* gear = LKButton(text::settings, @"slider.horizontal.3", LKButtonSecondary, m.settingsButton,
                               ^{ [weakSelf openSettings:Tab::general]; });
+    UIButton* gps = LKButton(text::turbo_gps, @"gauge.with.dots.needle.67percent", LKButtonSecondary, m.settingsButton,
+                             ^{ [weakSelf openGPS]; });
     if (self.portrait) {
         // Upright: the name, the folder card, then the start button taking the rest of the height (at least the
         // designed size) so the screen has no empty band; settings at the bottom. On iPad the block sits centred.
         if (m.container.width > 0) {
             [start.heightAnchor constraintEqualToConstant:m.portraitStart].active = YES;
-            return [self centeredVertically:LKColumn(@[[self nameLine], LKColumn(@[card, start, gear], m.gap)], m.gap + 8)];
+            return [self centeredVertically:LKColumn(@[[self nameLine], LKColumn(@[card, start, gps, gear], m.gap)], m.gap + 8)];
         }
         [start.heightAnchor constraintGreaterThanOrEqualToConstant:m.portraitStart].active = YES;
         [start setContentHuggingPriority:1 forAxis:UILayoutConstraintAxisVertical];
         [card setContentHuggingPriority:UILayoutPriorityDefaultHigh + 1 forAxis:UILayoutConstraintAxisVertical];
         [card setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
-        return LKColumn(@[[self nameLine], card, start, gear], m.gap);
+        return LKColumn(@[[self nameLine], card, start, gps, gear], m.gap);
     }
     UIStackView* left = LKColumn(@[[self nameLine], card], m.gap);
-    UIStackView* right = LKColumn(@[start, gear], m.gap);
+    UIStackView* right = LKColumn(@[start, gps, gear], m.gap);
     LKSize(right, m.startColumn, 0);
     return [self twoColumns:left right:right spacing:24];
 }
@@ -597,6 +600,21 @@ std::string fingerprint(const AtlanDataStatus& s) {
 
 - (void)startNavigation {
     [_delegate launcherWantsNavigation:self];
+}
+
+// Turbo GPS: the dashboard over this screen; its navigation button takes the same path as the big button.
+- (void)openGPS {
+    const BOOL ready = _status.ready() || _running || _stopped;
+    NSString* title = _stopped ? text::reopen : _running ? text::resume : text::start;
+    __weak LauncherViewController* weakSelf = self;
+    GPSDashboardViewController* gps = [[GPSDashboardViewController alloc] initWithNavigationTitle:title onNavigation:^{
+        LauncherViewController* strongSelf = weakSelf;
+        if (!strongSelf) return;
+        if (!ready) { [strongSelf dismissViewControllerAnimated:YES completion:nil]; return; }
+        [strongSelf startNavigation];
+    }];
+    gps.landscapeOnly = _landscapeOnly;
+    [self presentViewController:gps animated:YES completion:nil];
 }
 
 #pragma mark Settings

@@ -60,6 +60,25 @@ static NSString* const package_missing = @"앱 패키지 없음";
 static NSString* const blocked_body = @"ATLAN 폴더를 찾을 수 없습니다. 지도 파일이 있는 폴더를 선택해 주세요.";
 static NSString* const pick_map_folder = @"지도 폴더 선택";
 
+// Turbo GPS
+static NSString* const turbo_gps = @"Turbo GPS";
+static NSString* const kmh = @"km/h";
+static NSString* const gps_fix = @"GPS 수신";
+static NSString* const gps_searching = @"GPS 찾는 중";
+static NSString* const gps_denied = @"위치 권한 없음";
+static NSString* const gps_accuracy = @"정확도";
+static NSString* const gps_altitude = @"고도";
+static NSString* const gps_course = @"진행 방향";
+static NSString* const gps_position = @"위치";
+static NSString* const north = @"북";
+static NSString* const north_east = @"북동";
+static NSString* const east = @"동";
+static NSString* const south_east = @"남동";
+static NSString* const south = @"남";
+static NSString* const south_west = @"남서";
+static NSString* const west = @"서";
+static NSString* const north_west = @"북서";
+
 // Settings tabs
 static NSString* const tab_general = @"일반";
 static NSString* const tab_map = @"지도 데이터";

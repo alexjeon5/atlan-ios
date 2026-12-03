@@ -5,6 +5,7 @@ set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 set(CMAKE_OBJCXX_EXTENSIONS OFF)
 # The launcher screens are the Atlan app's own UI (adapter side, docs/engine-adapter.md).
 set(ATLAN_LAUNCHER_SOURCES
+  ../../adapters/atlan/ios/gps_dashboard_view_controller.mm
   ../../adapters/atlan/ios/launcher_kit.mm
   ../../adapters/atlan/ios/launcher_settings.mm
   ../../adapters/atlan/ios/launcher_style.mm
