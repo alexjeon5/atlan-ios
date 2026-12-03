@@ -42,7 +42,20 @@ int main(int argc, char** argv) {
     atlan::shell::SessionConfig config;
     atlan::shell::AtlanAdapter::Config adapter_config;
     adapter_config.exhaustive_native_checks = std::getenv("ATLAN_NATIVE_CHECK_ALL") != nullptr;  // slow; new app builds
-    config.adapter = std::make_shared<atlan::shell::AtlanAdapter>(std::move(adapter_config));
+    // ATLAN_LOG_MESSAGES=1: print every message the app sends to the other apps of its car unit, with its data as text.
+    if (std::getenv("ATLAN_LOG_MESSAGES")) {
+        adapter_config.on_message = [](std::uint32_t id, std::int32_t param, const std::vector<std::uint8_t>& data) {
+            std::string text;
+            for (auto byte : data) {
+                if (byte == 0) break;
+                text += byte >= 0x20 && byte < 0x7f ? static_cast<char>(byte) : '.';
+            }
+            std::cout << "message from the app " << id << " param=" << param << " size=" << data.size()
+                      << (text.empty() ? "" : " text=" + text) << std::endl;
+        };
+    }
+    auto atlan_adapter = std::make_shared<atlan::shell::AtlanAdapter>(std::move(adapter_config));
+    config.adapter = atlan_adapter;
     config.library_path = argv[1];
     config.data_root = argv[2];
     if (raw) config.gl_backend = &recorder;
@@ -182,6 +195,25 @@ int main(int argc, char** argv) {
             drive.on = std::sscanf(d, "%lf,%lf,%lf,%lf,%ld,%ld", &drive.lat, &drive.lon, &drive.course, &drive.kmh, &drive.from_ms,
                                    &drive.to_ms) >= 4;
         long next_fix_ms = drive.from_ms;
+        // ATLAN_MESSAGES="MS:ID,PARAM[,TEXT];...": messages to the app at those times after the start, as another app of
+        // its car unit sends them (TEXT, if given, goes as NUL-terminated data).
+        struct Message { long ms; unsigned id; int param; std::string text; };
+        std::vector<Message> messages;
+        if (const char* list = std::getenv("ATLAN_MESSAGES")) {
+            std::string all = list;
+            for (std::size_t at = 0; at < all.size();) {
+                const auto end = std::min(all.find(';', at), all.size());
+                const std::string item = all.substr(at, end - at);
+                Message message{};
+                char text[256] = {};
+                if (std::sscanf(item.c_str(), "%ld:%i,%i,%255[^;]", &message.ms, &message.id, &message.param, text) >= 3) {
+                    message.text = text;
+                    messages.push_back(message);
+                }
+                at = end + 1;
+            }
+        }
+        std::size_t next_message = 0;
         const auto start = std::chrono::steady_clock::now();
         const auto deadline = start + std::chrono::seconds(std::atoi(interactive));
         std::size_t next_tap = 0;
@@ -189,6 +221,13 @@ int main(int argc, char** argv) {
         long tap_file_read = 0;
         while (session.state() == atlan::shell::SessionState::running && std::chrono::steady_clock::now() < deadline) {
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+            while (next_message < messages.size() && elapsed >= messages[next_message].ms) {
+                const auto& message = messages[next_message++];
+                std::vector<std::uint8_t> data(message.text.begin(), message.text.end());
+                if (!data.empty()) data.push_back(0);
+                std::cout << "message to the app " << message.id << " param=" << message.param << std::endl;
+                atlan_adapter->send_message(message.id, message.param, std::move(data));
+            }
             if (drive.on && elapsed >= next_fix_ms && (drive.to_ms < 0 || next_fix_ms < drive.to_ms)) {
                 // ATLAN_DRIVE_STOP=MS[,noisy]: from MS after the start the vehicle stands: the position stays, the speed is 0 and
                 // there is no course (-1); with `noisy`, what a location service may say instead:

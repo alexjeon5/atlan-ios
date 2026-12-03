@@ -18,6 +18,8 @@ namespace atlan::shell {
 //    launcher takes it and shows its home screen; the host's on_home stands in for that launcher. Message 13 ends
 //    the start-up splash: param 0 hides the splash screen and leaves its sound playing, any other value stops the
 //    sound (on_splash_end receives the param).
+//    Every message also goes to on_message: on the car units each is a broadcast other apps of the unit receive.
+//  - MainActivity.nativeReceiveMsgData(): messages from those other apps to the guest (queue_message).
 //  - AtlanNetService.MgrPlusDataUrlConnection / MgrPlusPostDataUrlConnection: an HTTP GET or POST on a background
 //    thread, answered through the static native AtlanNetService.setResult(byte[] body, int status, int id) with
 //    status 1 (success), 0 (failure) or 4 (malformed URL), as the Java code does.
@@ -31,6 +33,8 @@ public:
         bool use_connection_manager{true};        // system.ini USECONNECTIONMANAGER
         std::function<void()> on_home;            // the guest's home button (message 5); guest thread. nullptr: logged only
         std::function<void(std::uint32_t)> on_splash_end;  // message 13 with its param; guest thread. nullptr: logged only
+        // Every message with its param and data (empty without); guest thread.
+        std::function<void(std::uint32_t, std::int32_t, const std::vector<std::uint8_t>&)> on_message;
         std::function<void(const std::string&)> log;
     };
     // A guest native method to call: its address and the JNI argument words (env first).
@@ -47,6 +51,9 @@ public:
     JavaServices& operator=(const JavaServices&) = delete;
     // Registers the Java methods. `java` must outlive this object's use.
     void install(JavaBootstrap& java, FindNative find_native);
+    // A message to the guest as another app of the unit sends it: nativeReceiveMsgData(id, param, size, data) at the
+    // next take_due(). Guest thread only.
+    void queue_message(std::uint32_t id, std::int32_t param, const std::vector<std::uint8_t>& data);
     // Native calls due now, in order. Guest thread only.
     [[nodiscard]] std::vector<NativeCall> take_due();
 private:
