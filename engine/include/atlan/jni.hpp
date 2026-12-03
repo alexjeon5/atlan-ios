@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -88,6 +89,8 @@ public:
     // byte[] host objects (the only array type modelled so far).
     [[nodiscard]] std::uint32_t new_byte_array(const std::vector<std::uint8_t>& bytes);
     [[nodiscard]] std::optional<std::vector<std::uint8_t>> byte_array(std::uint32_t handle) const;
+    // Refills a byte[] the host created, same length (a frame buffer reused for every call). False otherwise.
+    bool set_byte_array(std::uint32_t handle, std::span<const std::uint8_t> bytes);
     // Raw value of an instance field the guest looked up (GetFieldID) on a host object; 0 if never set,
     // nullopt if the object is not a host object or the guest never asked for that field.
     [[nodiscard]] std::optional<std::uint64_t> field_value(std::uint32_t object, const std::string& name) const;

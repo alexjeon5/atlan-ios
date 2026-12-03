@@ -54,7 +54,8 @@ const Trap traps[] = {{"strcmp", 0xf0000000}, {"strncmp", 0xf0000004}, {"memcmp"
                       {"fgets", 0xf000007c}, {"srand48", 0xf0000080}, {"lrand48", 0xf0000084}, {"umask", 0xf0000088},
                       {"fsync", 0xf000008c}, {"ftruncate", 0xf0000090}, {"strtok_r", 0xf0000094}, {"atoi", 0xf0000098}, {"strcasecmp", 0xf000009c}, {"strncasecmp", 0xf00000a0}, {"strstr", 0xf00000a4}, {"strtol", 0xf00000a8}, {"sqrt", 0xf00000ac}, {"strtok", 0xf00000b0}, {"setjmp", 0xf00000b4}, {"longjmp", 0xf00000b8}, {"qsort", 0xf00000bc}, {"cmp", 0xf00000c0},
                       {"memset", 0xf00000c4}, {"memcpy", 0xf00000c8}, {"memmove", 0xf00000cc}, {"strlen", 0xf00000d0},
-                      {"sqrtf", 0xf00000d4}, {"atan2f", 0xf00000d8}, {"atan2", 0xf00000dc}};
+                      {"sqrtf", 0xf00000d4}, {"atan2f", 0xf00000d8}, {"atan2", 0xf00000dc},
+                      {"__aeabi_memset", 0xf00000e0}, {"__aeabi_memclr4", 0xf00000e4}, {"__aeabi_memcpy", 0xf00000e8}};
 std::uint32_t trap(const char* name) {
     for (const auto& t : traps) if (std::strcmp(t.name, name) == 0) return t.address;
     throw std::logic_error("unknown trap");
@@ -634,9 +635,19 @@ void inline_fast_paths() {
         check(counts.count("memcpy") != 0 && counts.at("memcpy") == 2, "memcpy calls counted");
     }
 }
+// ARM EABI helpers: memset takes (dest, count, value), memclr (dest, count).
+void aeabi_memory() {
+    Fixture f;
+    check(f.call("__aeabi_memset", {data + 0x20, 4, 0x42}).stop == atlan::Stop::returned, "__aeabi_memset returns");
+    check(f.call("__aeabi_memcpy", {data + 0x30, data + 0x20, 4}).stop == atlan::Stop::returned, "__aeabi_memcpy returns");
+    check(text_at(f.runtime.memory, data + 0x30) == "BBBB", "__aeabi_memset value and __aeabi_memcpy copy");
+    check(f.call("__aeabi_memclr4", {data + 0x31, 3}).stop == atlan::Stop::returned && text_at(f.runtime.memory, data + 0x30) == "B",
+          "__aeabi_memclr4 clears");
+}
 int main() {
     try {
         strings();
+        aeabi_memory();
         inline_fast_paths();
         printf_family();
         mapping();

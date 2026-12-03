@@ -7,6 +7,8 @@
 #include <ctime>
 #include <map>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace atlan {
@@ -128,6 +130,26 @@ void install_libc_services(ImportDispatcher& dispatcher) {
             return std::nullopt;
         });
     dispatcher.bind_inline("memcpy", memmove_inline);
+    // ARM EABI run-time helpers (RTABI 4.3.4). Same work as memcpy/memmove/memset, but memset's helpers take
+    // (dest, count, value) and the memclr ones (dest, count); none returns a value.
+    for (const char* name : {"__aeabi_memcpy", "__aeabi_memcpy4", "__aeabi_memcpy8", "__aeabi_memmove", "__aeabi_memmove4", "__aeabi_memmove8"})
+        dispatcher.bind(name, [name](ImportCall& call) -> std::optional<std::string> {
+            const auto dest = call.arg(0), src = call.arg(1), count = call.arg(2);
+            if (count > max_block) return std::string(name) + " size exceeds service bound";
+            if ((count != 0 && (std::uint64_t{src} + count > 0x100000000ULL || std::uint64_t{dest} + count > 0x100000000ULL)) ||
+                !call.runtime().memory.move(dest, src, count))
+                return std::string(name) + " guest memory fault";
+            return std::nullopt;
+        });
+    for (const char* name : {"__aeabi_memset", "__aeabi_memset4", "__aeabi_memset8", "__aeabi_memclr", "__aeabi_memclr4", "__aeabi_memclr8"})
+        dispatcher.bind(name, [name, clear = std::string_view(name).starts_with("__aeabi_memclr")](ImportCall& call) -> std::optional<std::string> {
+            const auto dest = call.arg(0), count = call.arg(1);
+            const auto value = clear ? std::byte{0} : std::byte(call.arg(2) & 0xff);
+            if (count > max_block) return std::string(name) + " size exceeds service bound";
+            if (count != 0 && std::uint64_t{dest} + count > 0x100000000ULL) return std::string(name) + " wraps the guest address space";
+            if (!call.runtime().memory.fill(dest, value, count)) return std::string(name) + " guest memory fault";
+            return std::nullopt;
+        });
     dispatcher.bind_inline("memmove", memmove_inline);
     // C-locale <ctype.h>: ASCII only, EOF and values above 255 are not characters.
     const auto ctype = [&dispatcher](const char* name, bool (*test)(std::uint32_t)) {

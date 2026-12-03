@@ -154,6 +154,14 @@ std::optional<std::vector<std::uint8_t>> JavaBootstrap::byte_array(std::uint32_t
         return std::nullopt;
     return state_->byte_arrays[(handle - array_handle_base) / 4 - 1];
 }
+bool JavaBootstrap::set_byte_array(std::uint32_t handle, std::span<const std::uint8_t> bytes) {
+    if (handle < array_handle_base + 4 || (handle - array_handle_base) % 4 != 0 || (handle - array_handle_base) / 4 > state_->byte_arrays.size())
+        return false;
+    auto& array = state_->byte_arrays[(handle - array_handle_base) / 4 - 1];
+    if (array.size() != bytes.size()) return false;
+    std::copy(bytes.begin(), bytes.end(), array.begin());
+    return true;
+}
 std::optional<std::uint64_t> JavaBootstrap::field_value(std::uint32_t object, const std::string& name) const {
     if (object < object_handle_base + 4 || (object - object_handle_base) % 4 != 0 || (object - object_handle_base) / 4 > state_->objects.size())
         return std::nullopt;
