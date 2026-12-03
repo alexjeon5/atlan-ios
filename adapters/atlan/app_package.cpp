@@ -340,18 +340,37 @@ bool is_package(std::span<const std::byte> head, std::uint64_t file_size) {
     return starts_zip(head) || dat_payload(head, file_size).has_value();
 }
 
+// The ZIP of an encoded .dat: every byte of whole 4-byte groups is XORed with the key (the app's DatToApk); a tail of
+// 1-3 bytes is plain. `version` gets the header's version bytes.
+static std::vector<std::byte> decode_dat(std::span<const std::byte> file, std::string& version) {
+    const auto size = dat_payload(file, file.size());
+    if (!size) fail("not an APK or an encoded .dat package");
+    std::vector<std::byte> decoded(file.begin() + dat_header, file.begin() + static_cast<std::ptrdiff_t>(dat_header + *size));
+    for (std::size_t i = 0; i < decoded.size() / 4 * 4; ++i) decoded[i] ^= file[i % 4];
+    for (unsigned i = 4; i < 8; ++i) version += (i > 4 ? "." : "") + std::to_string(std::to_integer<unsigned>(file[i]));
+    return decoded;
+}
+
+PackageFiles open_package_files(std::span<const std::byte> file) {
+    PackageFiles package;
+    if (starts_zip(file)) package.zip.assign(file.begin(), file.end());
+    else package.zip = decode_dat(file, package.version);
+    for (auto& entry : central_directory(package.zip)) package.names.push_back(std::move(entry.name));
+    return package;
+}
+
+std::optional<std::vector<std::byte>> package_file(const PackageFiles& package, std::string_view name) {
+    for (const auto& entry : central_directory(package.zip))
+        if (entry.name == name) return extract(package.zip, entry);
+    return std::nullopt;
+}
+
 GuestPackage open_package(std::span<const std::byte> file) {
     GuestPackage package;
     std::vector<std::byte> decoded;
     std::span<const std::byte> zip = file;
     if (!starts_zip(file)) {
-        const auto size = dat_payload(file, file.size());
-        if (!size) fail("not an APK or an encoded .dat package");
-        decoded.assign(file.begin() + dat_header, file.begin() + static_cast<std::ptrdiff_t>(dat_header + *size));
-        // The app's DatToApk: every byte of whole 4-byte groups is XORed with the key; a tail of 1-3 bytes is plain.
-        for (std::size_t i = 0; i < decoded.size() / 4 * 4; ++i) decoded[i] ^= file[i % 4];
-        for (unsigned i = 4; i < 8; ++i)
-            package.version += (i > 4 ? "." : "") + std::to_string(std::to_integer<unsigned>(file[i]));
+        decoded = decode_dat(file, package.version);
         zip = decoded;
     }
     const auto entries = central_directory(zip);

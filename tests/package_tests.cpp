@@ -254,6 +254,21 @@ void packages() {
     throws([&] { (void)open_package(cut); }, "ZIP", "a truncated APK is rejected");
 }
 
+// Any file of an APK or an encoded .dat (another app of the unit, not the guest).
+void package_files() {
+    using atlan::shell::open_package_files;
+    using atlan::shell::package_file;
+    const Bytes apk = zip({{"AndroidManifest.xml", bytes("manifest"), {}}, {"res/drawable/a.png", bytes("picture"), {}}});
+    auto plain = open_package_files(apk);
+    check(plain.names.size() == 2 && plain.names[1] == "res/drawable/a.png" && plain.version.empty(), "an APK's file names");
+    check(package_file(plain, "res/drawable/a.png") == bytes("picture"), "a file of an APK");
+    check(!package_file(plain, "res/drawable/b.png"), "a file the APK does not have");
+    auto encoded = open_package_files(encode_dat(apk, bytes({9, 8, 7, 6}), bytes({1, 0, 1, 5})));
+    check(encoded.version == "1.0.1.5", "an encoded package's version");
+    check(package_file(encoded, "AndroidManifest.xml") == bytes("manifest"), "a file of an encoded package");
+    throws([] { (void)open_package_files(bytes("neither")); }, "not an APK", "a file that is no package is refused");
+}
+
 void java_methods() {
     using atlan::shell::dex_methods, atlan::shell::open_package;
     const Bytes dex = dex_file({{"Lexample/Input;", "onTouch", "V", {"I", "J", "F", "F"}},
@@ -431,6 +446,7 @@ int main() {
         fs::remove_all(scratch);
         inflating();
         packages();
+        package_files();
         java_methods();
         discovery(scratch);
         data_status(scratch);

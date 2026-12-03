@@ -3,8 +3,10 @@
 #include "shell/dex.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // The guest app as the user installs it: an APK, or the copy the app keeps in its data folder (ATLAN/APP/atlan.dat,
@@ -25,6 +27,16 @@ inline bool is_package(std::span<const std::byte> file) { return is_package(file
 
 // Takes the ARM32 native library out of a whole package file. Throws std::runtime_error naming what is wrong.
 GuestPackage open_package(std::span<const std::byte> file);
+
+// Any app package's files: the ZIP inside an APK or an encoded .dat (the same container), and one file of it by its
+// path. Throw std::runtime_error naming what is wrong; package_file returns nothing when there is no such file.
+struct PackageFiles {
+    std::vector<std::byte> zip;
+    std::vector<std::string> names;
+    std::string version;  // the .dat header's version bytes, e.g. 1.0.1.5; empty for an APK
+};
+PackageFiles open_package_files(std::span<const std::byte> file);
+std::optional<std::vector<std::byte>> package_file(const PackageFiles& package, std::string_view name);
 
 // The package in a data root: the newest of ATLAN/APP/atlan.dat, ATLAN/APP/*.apk and ATLAN/*.apk (folder and file
 // names in any case) that is a package. Empty when there is none.
