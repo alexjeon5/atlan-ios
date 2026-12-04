@@ -120,6 +120,13 @@ void JavaServices::install(JavaBootstrap& java, FindNative find_native) {
         }
         if (m.args.size() > 1 && m.args[0] == msg_splash_end && state->config.on_splash_end)
             state->config.on_splash_end(static_cast<std::uint32_t>(m.args[1]));
+        if (m.args.size() > 3 && state->config.on_message) {
+            const auto size = static_cast<std::int32_t>(m.args[2]);
+            auto data = size > 0 ? state->java->byte_array(static_cast<std::uint32_t>(m.args[3])).value_or(std::vector<std::uint8_t>{})
+                                 : std::vector<std::uint8_t>{};
+            if (size >= 0 && data.size() > static_cast<std::size_t>(size)) data.resize(static_cast<std::size_t>(size));
+            state->config.on_message(static_cast<std::uint32_t>(m.args[0]), static_cast<std::int32_t>(m.args[1]), data);
+        }
         m.result = 0;
         return std::nullopt;
     });
@@ -150,6 +157,19 @@ void JavaServices::install(JavaBootstrap& java, FindNative find_native) {
         m.result = 0;
         return std::nullopt;
     });
+}
+
+void JavaServices::queue_message(std::uint32_t id, std::int32_t param, const std::vector<std::uint8_t>& data) {
+    auto& state = *state_;
+    if (state.java == nullptr) return;
+    const auto address = state.find_native(activity_class, "nativeReceiveMsgData", "(III[B)V");
+    if (address == 0) { state.log_once("java MainActivity.nativeReceiveMsgData is not registered"); return; }
+    if (state.activity == 0) state.activity = state.java->new_object(state.java->class_handle(activity_class));
+    std::uint32_t array = 0;
+    if (!data.empty() && (array = state.java->new_byte_array(data)) == 0) { state.log_once("java: no room for a message's byte[]"); return; }
+    state.log("java message to the app " + std::to_string(id) + " param=" + std::to_string(param) + " size=" + std::to_string(data.size()));
+    state.due.push_back({"nativeReceiveMsgData(" + std::to_string(id) + ")", address,
+                         {state.java->env(), state.activity, id, static_cast<std::uint32_t>(param), static_cast<std::uint32_t>(data.size()), array}});
 }
 
 std::vector<JavaServices::NativeCall> JavaServices::take_due() {

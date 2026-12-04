@@ -7,6 +7,10 @@
 @protocol LauncherDelegate <NSObject>
 // The big button: start the navigation, or go back to it when it is already running.
 - (void)launcherWantsNavigation:(LauncherViewController*)launcher;
+@optional
+// Turbo GPS (the car units' GPS screen, from the user's own copy of it): whether it can open, and opening it.
+- (BOOL)launcherHasTurboGPS:(LauncherViewController*)launcher;
+- (void)launcherWantsTurboGPS:(LauncherViewController*)launcher;
 @end
 
 // The app's own home screen: the first-run steps, the start screen and the settings. It checks the ATLAN folder in

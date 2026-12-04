@@ -151,6 +151,7 @@ void AtlanAdapter::install_java(AppHost& host, bool frame_requests) {
     services.use_connection_manager = use_connection_manager_;
     services.log = log;
     services.on_home = config_.on_home;
+    services.on_message = config_.on_message;
     services.on_splash_end = [this, log](std::uint32_t param) {
         if (param == 0 || !splash_stream_) return;  // 0 only closes the splash screen; its sound plays on
         splash_stream_.reset();
@@ -163,8 +164,11 @@ void AtlanAdapter::install_java(AppHost& host, bool frame_requests) {
     // Other void UI callbacks the guest raises: recorded in the log, no host effect yet.
     struct Callback { const char* cls; const char* name; const char* signature; };
     // JniIsArService: the guest reports whether its AR service is on; the Java side only stores the value for its
-    // camera overlay, which the host does not have.
-    for (const Callback& cb : {Callback{activity_class, "JniArSettingData", "(IIII)V"},
+    // camera overlay, which the host does not have. Hide/Show: the guest asks to move its window behind or in front of
+    // another app of the unit that took the screen (REC_SCREEN_SIZE); the host shows that app over the guest itself.
+    for (const Callback& cb : {Callback{activity_class, "Hide", "()V"},
+                               Callback{activity_class, "Show", "()V"},
+                               Callback{activity_class, "JniArSettingData", "(IIII)V"},
                                Callback{activity_class, "JniIsArService", "(I)V"},
                                Callback{activity_class, "SendMsgFromTPEGD", "(III[B)V"},
                                Callback{gl_thread_class, "callBackGLThread", "()V"}}) {
@@ -182,7 +186,6 @@ void AtlanAdapter::install_java(AppHost& host, bool frame_requests) {
 
 void AtlanAdapter::uninstall_java() {
     java_services_.reset();
-    message_receiver_ = 0;
     splash_stream_.reset();
 }
 
@@ -215,33 +218,24 @@ AppStartup AtlanAdapter::startup() const {
     return startup;
 }
 
-void AtlanAdapter::post_app_message(std::uint32_t id, std::uint32_t param) {
-    const std::lock_guard lock(posted_mutex_);
-    posted_.emplace_back(id, param);
-}
-
 bool AtlanAdapter::deliver(AppHost& host) {
     cached_lookup::arm(map_mode_);  // start-up is over
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> posted;
-    {
-        const std::lock_guard lock(posted_mutex_);
-        posted.swap(posted_);
-    }
-    if (!posted.empty()) {
-        JavaBootstrap& java = host.java();
-        const auto address = host.native_method(activity_class, "nativeReceiveMsgData", "(III[B)V");
-        if (message_receiver_ == 0) message_receiver_ = java.new_object(java.class_handle(activity_class));
-        for (const auto& [id, param] : posted) {
-            if (address == 0) { host.log()("app message dropped: nativeReceiveMsgData is not registered"); break; }
-            const std::uint32_t words[] = {java.env(), message_receiver_, id, param, 0, 0};
-            if (!host.call("nativeReceiveMsgData(" + std::to_string(id) + ")", address, words)) return false;
-        }
-    }
     if (!java_services_) return true;
+    std::vector<OutgoingMessage> outgoing;
+    {
+        std::lock_guard lock(outbox_mutex_);
+        outgoing.swap(outbox_);
+    }
+    for (const auto& message : outgoing) java_services_->queue_message(message.id, message.param, message.data);
     // Replies of the Java side (online state, finished HTTP requests), on the guest thread like input.
     for (const auto& due : java_services_->take_due())
         if (!host.call("java " + due.what, due.address, due.words)) return false;
     return true;
+}
+
+void AtlanAdapter::send_message(std::uint32_t id, std::int32_t param, std::vector<std::uint8_t> data) {
+    std::lock_guard lock(outbox_mutex_);
+    outbox_.push_back({id, param, std::move(data)});
 }
 
 std::uint64_t AtlanAdapter::take_frame_request_count() {

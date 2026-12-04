@@ -10,7 +10,6 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <utility>
 #include <vector>
 
 // The Atlan app: its package in the data folder, its settings file and folder aliases, its Java side (surface size,
@@ -30,6 +29,9 @@ public:
         // Called on the guest thread when the user presses the app's own home button. The car units the app was
         // made for answer it with their launcher's home screen; the embedder shows its own. nullptr: logged only.
         std::function<void()> on_home;
+        // Called on the guest thread for every message the app sends to the other apps of its car unit (on Android a
+        // broadcast): its id, param and data (empty without). nullptr: logged only.
+        std::function<void(std::uint32_t, std::int32_t, const std::vector<std::uint8_t>&)> on_message;
         // Network for the Java side (adapters/atlan/java_services.hpp): HTTP requests (nullptr: plain http:// only) and
         // whether a network is available (nullptr: always). Called from host threads and the guest thread.
         HttpFetch http;
@@ -48,6 +50,10 @@ public:
     explicit AtlanAdapter(Config config);
     ~AtlanAdapter() override;
 
+    // A message to the app as another app of its car unit would send it; delivered on the guest thread before the
+    // next frame. Any thread. Messages sent before the Java side is installed wait for it.
+    void send_message(std::uint32_t id, std::int32_t param, std::vector<std::uint8_t> data = {});
+
     [[nodiscard]] std::string find_library(const std::string& data_root) const override;
     [[nodiscard]] std::string missing_library() const override;
     void unpack_library(std::vector<std::byte>& bytes, const SessionLog& log) override;
@@ -64,15 +70,15 @@ public:
     void frame_drawn() override { render_requested_ = false; }
     std::uint64_t take_frame_request_count() override;
     std::optional<bool> frame_ready(AppHost& host) override;
-    // A message another app on the unit would send the navigation (nativeReceiveMsgData: a REC_* id and its param),
-    // handed to the guest on its own thread at the next delivery. Any thread.
-    void post_app_message(std::uint32_t id, std::uint32_t param);
 
 private:
     Config config_;
     std::vector<JavaMethod> java_methods_;  // from the package's classes.dex
     bool use_connection_manager_{true};  // system.ini USECONNECTIONMANAGER (the stock value is 1)
     std::unique_ptr<JavaServices> java_services_;
+    struct OutgoingMessage { std::uint32_t id; std::int32_t param; std::vector<std::uint8_t> data; };
+    std::mutex outbox_mutex_;
+    std::vector<OutgoingMessage> outbox_;  // send_message() until deliver() hands them to the Java side
     // The start-up sound the Java side plays with a MediaPlayer while its splash screen shows. It runs to its end
     // unless the guest stops it or the session ends.
     std::filesystem::path splash_sound_;
@@ -86,8 +92,5 @@ private:
     speed::FixSpeed fix_speed_ = speed::make_fix_speed();
     // The map mode kept between file changes (cached_lookup.hpp).
     cached_lookup::Shared map_mode_ = cached_lookup::make_state();
-    std::mutex posted_mutex_;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> posted_;  // post_app_message(), not delivered yet
-    std::uint32_t message_receiver_{};  // MainActivity object for nativeReceiveMsgData; 0 until first used
 };
 }

@@ -3,6 +3,7 @@
 #include "shell/dex.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -29,6 +30,16 @@ GuestPackage open_package(std::span<const std::byte> file);
 // One named 32-bit ARM library (lib/armeabi-v7a/ preferred over lib/armeabi/) out of a whole package file, for packages
 // with several libraries. Throws std::runtime_error when it is missing.
 std::vector<std::byte> open_package_library(std::span<const std::byte> file, std::string_view file_name);
+
+// Any app package's files: the ZIP inside an APK or an encoded .dat (the same container), and one file of it by its
+// path. Throw std::runtime_error naming what is wrong; package_file returns nothing when there is no such file.
+struct PackageFiles {
+    std::vector<std::byte> zip;
+    std::vector<std::string> names;
+    std::string version;  // the .dat header's version bytes, e.g. 1.0.1.5; empty for an APK
+};
+PackageFiles open_package_files(std::span<const std::byte> file);
+std::optional<std::vector<std::byte>> package_file(const PackageFiles& package, std::string_view name);
 
 // The package in a data root: the newest of ATLAN/APP/atlan.dat, ATLAN/APP/*.apk and ATLAN/*.apk (folder and file
 // names in any case) that is a package. Empty when there is none.

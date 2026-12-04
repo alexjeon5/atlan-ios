@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #import "launcher_view_controller.h"
-#import "gps_dashboard_view_controller.h"
 #import "launcher_kit.h"
 #import "launcher_settings.h"
 #import "launcher_style.h"
@@ -566,6 +565,7 @@ std::string fingerprint(const AtlanDataStatus& s) {
                               ^{ [weakSelf openSettings:Tab::general]; });
     UIButton* gps = LKButton(text::turbo_gps, @"gauge.with.dots.needle.67percent", LKButtonSecondary, m.settingsButton,
                              ^{ [weakSelf openGPS]; });
+    gps.hidden = !self.hasTurboGPS;  // only with the user's TurboGPS.dat
     if (self.portrait) {
         // Upright: the name, the folder card, then the start button taking the rest of the height (at least the
         // designed size) so the screen has no empty band; settings at the bottom. On iPad the block sits centred.
@@ -602,19 +602,15 @@ std::string fingerprint(const AtlanDataStatus& s) {
     [_delegate launcherWantsNavigation:self];
 }
 
-// Turbo GPS: the dashboard over this screen; its navigation button takes the same path as the big button.
+// Turbo GPS: shown by the delegate over this screen.
+- (BOOL)hasTurboGPS {
+    id<LauncherDelegate> delegate = _delegate;
+    return [delegate respondsToSelector:@selector(launcherHasTurboGPS:)] && [delegate launcherHasTurboGPS:self];
+}
+
 - (void)openGPS {
-    const BOOL ready = _status.ready() || _running || _stopped;
-    NSString* title = _stopped ? text::reopen : _running ? text::resume : text::start;
-    __weak LauncherViewController* weakSelf = self;
-    GPSDashboardViewController* gps = [[GPSDashboardViewController alloc] initWithNavigationTitle:title onNavigation:^{
-        LauncherViewController* strongSelf = weakSelf;
-        if (!strongSelf) return;
-        if (!ready) { [strongSelf dismissViewControllerAnimated:YES completion:nil]; return; }
-        [strongSelf startNavigation];
-    }];
-    gps.landscapeOnly = _landscapeOnly;
-    [self presentViewController:gps animated:YES completion:nil];
+    id<LauncherDelegate> delegate = _delegate;
+    if ([delegate respondsToSelector:@selector(launcherWantsTurboGPS:)]) [delegate launcherWantsTurboGPS:self];
 }
 
 #pragma mark Settings
