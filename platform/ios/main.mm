@@ -60,6 +60,7 @@
     BOOL _startPending;                        // start the navigation once the screen has turned to landscape
     BOOL _stopped;                             // a run stopped by itself; the app has to be opened again
     LaneWatch* _laneWatch;                     // lane departure warning while the navigation runs (launcher setting)
+    std::shared_ptr<atlan::shell::AtlanAdapter> _adapter;  // the running session's, for messages to the guest
 }
 
 // A file that belongs to the app build: the one the app carries (a build that brings its own, docs/ios.md), which
@@ -429,6 +430,11 @@
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf note:line]; });
     }];
     _laneWatch.orientation = self.view.window.windowScene.interfaceOrientation;
+    // The navigation draws its own lane panel from the messages the ADAS app sent it on the unit.
+    std::weak_ptr<atlan::shell::AtlanAdapter> adapter = _adapter;
+    _laneWatch.panelHandler = ^(uint32_t param) {
+        if (const auto target = adapter.lock()) target->post_app_message(LaneWatch.panelMessage, param);
+    };
     [_laneWatch start];
     [self note:[NSString stringWithFormat:@"lane watch on: %@", package.lastPathComponent]];
 }
@@ -614,7 +620,8 @@
     app.on_home = [weakSelf] {
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf showLauncher]; });
     };
-    config.adapter = std::make_shared<atlan::shell::AtlanAdapter>(std::move(app));
+    _adapter = std::make_shared<atlan::shell::AtlanAdapter>(std::move(app));
+    config.adapter = _adapter;
     _session = std::make_unique<atlan::shell::GuestSession>(
         config,
         [perfPath, netPath, perfLog, networkLog, logFile = &_logFile](const std::string& line) {

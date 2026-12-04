@@ -17,6 +17,10 @@ constexpr double start_kmh = 40, stop_kmh = 30, alarm_kmh = 60;  // the app cali
 constexpr double slow_seconds = 10;     // below stop_kmh this long before the camera is switched off
 constexpr double alarm_gap_seconds = 2;
 constexpr double report_seconds = 30;
+constexpr double warning_seconds = 3;  // the panel shows a departure this long, as the ADAS app did
+// REC_LDWSINFO params the ADAS app sent the navigation (its lane panel, ObETC::ManageLDWS).
+constexpr std::uint32_t panel_hidden = 0, panel_tracking = 0x30000, panel_waiting = 0x40000;
+constexpr std::uint32_t panel_left = 0x10005, panel_right = 0x20005;
 
 // A short tone as a WAV file in memory: two 120 ms beeps at `hz`.
 NSData* tone(double hz) {
@@ -78,6 +82,17 @@ int pressure_rank(AVCaptureSystemPressureLevel level) {
     std::uint64_t _frames, _instructions, _skipped;
     double _hostSeconds;
     int _alarms;
+    std::uint32_t _panel;
+    CFAbsoluteTime _warningUntil;
+}
+
++ (uint32_t)panelMessage { return 0x430; }
+
+// On _queue.
+- (void)showPanel:(std::uint32_t)param {
+    if (param == _panel) return;
+    _panel = param;
+    if (_panelHandler) _panelHandler(param);
 }
 
 - (instancetype)initWithPackage:(NSString*)package log:(void (^)(NSString*))log {
@@ -138,6 +153,8 @@ int pressure_rank(AVCaptureSystemPressureLevel level) {
         if (_slowSince == 0) _slowSince = now;
         if (now - _slowSince >= slow_seconds) run = false;
     }
+    if (!_wanted || _failed) [self showPanel:panel_hidden];
+    else if (!run) [self showPanel:panel_waiting];
     if (run == _capturing) return;
     if (run && ![self prepare]) return;
     _capturing = run;
@@ -264,8 +281,11 @@ int pressure_rank(AVCaptureSystemPressureLevel level) {
     _instructions += result.guest_instructions;
     _hostSeconds += after - before;
     const auto alarm = atlan::adas::lane_alarm(result);
+    if (after >= _warningUntil) [self showPanel:result.status == 1 ? panel_tracking : panel_waiting];
     if (alarm != atlan::adas::LaneAlarm::none && _speed.load() >= alarm_kmh && after - _lastAlarm >= alarm_gap_seconds) {
         _lastAlarm = after;
+        _warningUntil = after + warning_seconds;
+        [self showPanel:alarm == atlan::adas::LaneAlarm::left ? panel_left : panel_right];
         ++_alarms;
         AVAudioPlayer* player = alarm == atlan::adas::LaneAlarm::left ? _left : _right;
         dispatch_async(dispatch_get_main_queue(), ^{ player.currentTime = 0; [player play]; });

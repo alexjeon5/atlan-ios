@@ -42,7 +42,8 @@ int main(int argc, char** argv) {
     atlan::shell::SessionConfig config;
     atlan::shell::AtlanAdapter::Config adapter_config;
     adapter_config.exhaustive_native_checks = std::getenv("ATLAN_NATIVE_CHECK_ALL") != nullptr;  // slow; new app builds
-    config.adapter = std::make_shared<atlan::shell::AtlanAdapter>(std::move(adapter_config));
+    auto atlan_adapter = std::make_shared<atlan::shell::AtlanAdapter>(std::move(adapter_config));
+    config.adapter = atlan_adapter;
     config.library_path = argv[1];
     config.data_root = argv[2];
     if (raw) config.gl_backend = &recorder;
@@ -89,7 +90,8 @@ int main(int argc, char** argv) {
             backend->set_surface_size(static_cast<std::uint32_t>(w) + margin_left + margin_right, static_cast<std::uint32_t>(h));
             if (margins) margins->set_layout(static_cast<std::uint32_t>(w), margin_left, margin_right);
         };
-        config.adapter = std::make_shared<atlan::shell::AtlanAdapter>(std::move(app));
+        atlan_adapter = std::make_shared<atlan::shell::AtlanAdapter>(std::move(app));
+        config.adapter = atlan_adapter;
         config.gl_backend = margins ? static_cast<atlan::GlBackend*>(margins) : gles.get();
     }
 #endif
@@ -172,6 +174,20 @@ int main(int argc, char** argv) {
                 if (*list == ';') ++list;
             }
         }
+        // ATLAN_APP_MESSAGES="MS:ID,PARAM;...": messages another app on the unit would send (nativeReceiveMsgData), at
+        // those times after the start; ID and PARAM in C notation (0x430,0x10005).
+        struct AppMessage { long ms; unsigned long id, param; };
+        std::vector<AppMessage> app_messages;
+        if (const char* list = std::getenv("ATLAN_APP_MESSAGES")) {
+            AppMessage message{};
+            int used = 0;
+            while (std::sscanf(list, "%ld:%li,%li%n", &message.ms, reinterpret_cast<long*>(&message.id), reinterpret_cast<long*>(&message.param), &used) == 3) {
+                app_messages.push_back(message);
+                list += used;
+                if (*list == ';') ++list;
+            }
+        }
+        std::size_t next_app_message = 0;
         std::size_t next_drag = 0;
         long drag_sent_ms = -1;  // time of the last event of the drag in progress; -1: none in progress
         // ATLAN_DRIVE="LAT,LON,COURSE,KMH[,FROM_MS[,TO_MS]]": from FROM_MS after the start (default 0) until TO_MS (default:
@@ -189,6 +205,11 @@ int main(int argc, char** argv) {
         long tap_file_read = 0;
         while (session.state() == atlan::shell::SessionState::running && std::chrono::steady_clock::now() < deadline) {
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+            while (next_app_message < app_messages.size() && elapsed >= app_messages[next_app_message].ms) {
+                const auto& m = app_messages[next_app_message++];
+                atlan_adapter->post_app_message(static_cast<std::uint32_t>(m.id), static_cast<std::uint32_t>(m.param));
+                std::cout << "app message " << m.id << " param " << m.param << std::endl;
+            }
             if (drive.on && elapsed >= next_fix_ms && (drive.to_ms < 0 || next_fix_ms < drive.to_ms)) {
                 // ATLAN_DRIVE_STOP=MS[,noisy]: from MS after the start the vehicle stands: the position stays, the speed is 0 and
                 // there is no course (-1); with `noisy`, what a location service may say instead:

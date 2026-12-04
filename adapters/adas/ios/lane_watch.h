@@ -18,6 +18,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)updateSpeed:(double)kmh;
 // The interface orientation the phone is held in (landscape left or right), so the picture is upright.
 @property(nonatomic) UIInterfaceOrientation orientation;
+// What the navigation's own lane panel should show, as the ADAS app reported it (REC_LDWSINFO's param): 0x30000 lanes
+// tracked, 0x40000 waiting (camera off, calibrating), 0x10005 / 0x20005 left / right departure, 0 hidden (stopped).
+// Called on the watch's own queue when it changes; set before start.
+@property(nonatomic, copy, nullable) void (^panelHandler)(uint32_t param);
+// REC_LDWSINFO, the message that carries it.
+@property(class, nonatomic, readonly) uint32_t panelMessage;
 @end
 
 NS_ASSUME_NONNULL_END

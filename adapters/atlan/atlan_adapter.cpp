@@ -182,6 +182,7 @@ void AtlanAdapter::install_java(AppHost& host, bool frame_requests) {
 
 void AtlanAdapter::uninstall_java() {
     java_services_.reset();
+    message_receiver_ = 0;
     splash_stream_.reset();
 }
 
@@ -214,8 +215,28 @@ AppStartup AtlanAdapter::startup() const {
     return startup;
 }
 
+void AtlanAdapter::post_app_message(std::uint32_t id, std::uint32_t param) {
+    const std::lock_guard lock(posted_mutex_);
+    posted_.emplace_back(id, param);
+}
+
 bool AtlanAdapter::deliver(AppHost& host) {
     cached_lookup::arm(map_mode_);  // start-up is over
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> posted;
+    {
+        const std::lock_guard lock(posted_mutex_);
+        posted.swap(posted_);
+    }
+    if (!posted.empty()) {
+        JavaBootstrap& java = host.java();
+        const auto address = host.native_method(activity_class, "nativeReceiveMsgData", "(III[B)V");
+        if (message_receiver_ == 0) message_receiver_ = java.new_object(java.class_handle(activity_class));
+        for (const auto& [id, param] : posted) {
+            if (address == 0) { host.log()("app message dropped: nativeReceiveMsgData is not registered"); break; }
+            const std::uint32_t words[] = {java.env(), message_receiver_, id, param, 0, 0};
+            if (!host.call("nativeReceiveMsgData(" + std::to_string(id) + ")", address, words)) return false;
+        }
+    }
     if (!java_services_) return true;
     // Replies of the Java side (online state, finished HTTP requests), on the guest thread like input.
     for (const auto& due : java_services_->take_due())

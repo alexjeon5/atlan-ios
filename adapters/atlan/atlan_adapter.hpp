@@ -8,7 +8,10 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 // The Atlan app: its package in the data folder, its settings file and folder aliases, its Java side (surface size,
 // GL thread frame requests, network services, logged UI callbacks) and its native start and frame entry points.
@@ -61,6 +64,9 @@ public:
     void frame_drawn() override { render_requested_ = false; }
     std::uint64_t take_frame_request_count() override;
     std::optional<bool> frame_ready(AppHost& host) override;
+    // A message another app on the unit would send the navigation (nativeReceiveMsgData: a REC_* id and its param),
+    // handed to the guest on its own thread at the next delivery. Any thread.
+    void post_app_message(std::uint32_t id, std::uint32_t param);
 
 private:
     Config config_;
@@ -80,5 +86,8 @@ private:
     speed::FixSpeed fix_speed_ = speed::make_fix_speed();
     // The map mode kept between file changes (cached_lookup.hpp).
     cached_lookup::Shared map_mode_ = cached_lookup::make_state();
+    std::mutex posted_mutex_;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> posted_;  // post_app_message(), not delivered yet
+    std::uint32_t message_receiver_{};  // MainActivity object for nativeReceiveMsgData; 0 until first used
 };
 }
