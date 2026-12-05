@@ -45,6 +45,12 @@ bool SessionLogFile::open(const std::string& directory, std::size_t keep) {
     return file_ != nullptr;
 }
 
+void SessionLogFile::close() {
+    const std::lock_guard lock(mutex_);
+    if (file_) std::fclose(file_);
+    file_ = nullptr;
+}
+
 std::string SessionLogFile::stamp() const {
     const std::lock_guard lock(mutex_);
     return stamp_;

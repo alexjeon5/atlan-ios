@@ -39,7 +39,7 @@ NSString* const keyActiveFolder = @"launcher.activeFolder";
     dispatch_once(&once, ^{
         settings = [LauncherSettings new];
         [NSUserDefaults.standardUserDefaults registerDefaults:@{
-            keyNotchMap: @YES, keyDuckOthers: @YES, keySessionLog: @YES, keyPerfLog: @YES, keyNetworkLog: @NO, keyProfiler: @NO,
+            keyNotchMap: @YES, keyDuckOthers: @YES, keySessionLog: @NO, keyPerfLog: @YES, keyNetworkLog: @NO, keyProfiler: @NO,
             keyPinLocation: @NO, keyPinnedLatitude: @37.566535, keyPinnedLongitude: @126.977969, keyPinnedCourse: @0.0,
         }];
     });
