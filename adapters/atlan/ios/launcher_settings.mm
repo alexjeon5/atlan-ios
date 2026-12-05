@@ -39,7 +39,7 @@ NSString* const keyActiveFolder = @"launcher.activeFolder";
     dispatch_once(&once, ^{
         settings = [LauncherSettings new];
         [NSUserDefaults.standardUserDefaults registerDefaults:@{
-            keyNotchInset: @YES, keyNotchMap: @YES, keyDuckOthers: @YES, keySessionLog: @YES, keyPerfLog: @YES, keyNetworkLog: @NO, keyProfiler: @NO,
+            keyNotchMap: @YES, keyDuckOthers: @YES, keySessionLog: @YES, keyPerfLog: @YES, keyNetworkLog: @NO, keyProfiler: @NO,
             keyPinLocation: @NO, keyPinnedLatitude: @37.566535, keyPinnedLongitude: @126.977969, keyPinnedCourse: @0.0,
         }];
     });
@@ -61,7 +61,26 @@ NSString* const keyActiveFolder = @"launcher.activeFolder";
 - (void)setAutoStartAsked:(BOOL)value { [self setFlag:value forKey:keyAutoStartAsked]; }
 - (BOOL)setupDone { return [self flag:keySetupDone]; }
 - (void)setSetupDone:(BOOL)value { [self setFlag:value forKey:keySetupDone]; }
-- (BOOL)notchInset { return [self flag:keyNotchInset]; }
+// Unset, the strip is kept clear on a notch and not on a Dynamic Island, which hides only a small pill near the edge
+// (the user's choice, 2026-12-05). The two are told apart by the safe area: an island phone reports 59 points or more
+// on that side, a notch phone 50 or less.
+- (BOOL)notchInset {
+    if (id value = [NSUserDefaults.standardUserDefaults objectForKey:keyNotchInset]) return [value boolValue];
+    return !LauncherSettings.hasDynamicIsland;
+}
+
++ (BOOL)hasDynamicIsland {
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return NO;
+    for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow* window in ((UIWindowScene*)scene).windows) {
+            const UIEdgeInsets safe = window.safeAreaInsets;
+            const CGFloat side = MAX(MAX(safe.left, safe.right), safe.top);
+            if (side > 0) return side >= 55;
+        }
+    }
+    return NO;
+}
 - (void)setNotchInset:(BOOL)value { [self setFlag:value forKey:keyNotchInset]; }
 - (BOOL)notchMap { return [self flag:keyNotchMap]; }
 - (void)setNotchMap:(BOOL)value { [self setFlag:value forKey:keyNotchMap]; }

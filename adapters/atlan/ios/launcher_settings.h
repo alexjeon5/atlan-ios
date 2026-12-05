@@ -16,7 +16,8 @@ extern NSNotificationName const LauncherSettingsDidChange;
 @property(nonatomic) BOOL autoStartAsked;   // the first-run question was answered
 @property(nonatomic) BOOL setupDone;        // a complete ATLAN folder has been seen once
 @property(nonatomic) LauncherAppearance appearance;
-@property(nonatomic) BOOL notchInset;
+@property(nonatomic) BOOL notchInset;      // unset: on with a notch, off with a Dynamic Island
+@property(class, nonatomic, readonly) BOOL hasDynamicIsland;
 @property(nonatomic) BOOL notchMap;        // with notchInset: the map runs on under the notch's strip instead of black
 @property(nonatomic) BOOL duckOthers;      // lower other apps' audio while a voice prompt plays
 @property(nonatomic) BOOL steadyFrames;    // fewer frames on a steady drive (straight, even speed)

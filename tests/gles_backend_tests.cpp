@@ -270,6 +270,77 @@ int main() {
                   near(at(frame, 80, 78, 16), 255, 0, 0), "right margin");
         }
     }
+    // A picture of the screen the guest read back and drew again: the margin shows what it held at the read (green,
+    // drawn past the guest's edge), not the guest's edge column (blue).
+    {
+        atlan::MarginGlBackend margin(gl);
+        margin.set_layout(64, 16, 0);
+        margin.set_scene_names("pos", "m");
+        const auto textured = program(margin, next,
+            "attribute vec2 pos;\nattribute vec2 uv;\nuniform mat4 m;\nvarying vec2 v;\n"
+            "void main() { v = uv; gl_Position = m * vec4(pos, 0.0, 1.0); }\n",
+            "precision mediump float;\nuniform sampler2D t;\nuniform vec4 tint;\nvarying vec2 v;\n"
+            "void main() { gl_FragColor = texture2D(t, v) * tint; }\n");
+        const auto locate = [&](GlOp o, const char* name) { auto c = op(o, {textured}); c.text = name; return margin.execute(c).value; };
+        const auto tpos = locate(GlOp::get_attrib_location, "pos"), tuv = locate(GlOp::get_attrib_location, "uv");
+        margin.execute(op(GlOp::use_program, {textured}));
+        auto identity = op(GlOp::uniform_matrix_4fv, {locate(GlOp::get_uniform_location, "m"), 1, 0});
+        identity.data = bytes(std::vector<float>{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});
+        margin.execute(identity);
+        auto tint = op(GlOp::uniform_4fv, {locate(GlOp::get_uniform_location, "tint"), 1});
+        const auto paint = [&](std::vector<float> rgba) { tint.data = bytes(rgba); margin.execute(tint); };
+        const auto quad = [&](std::vector<float> xy) {
+            for (auto a : {tpos, tuv}) {
+                margin.execute(op(GlOp::enable_vertex_attrib_array, {a}));
+                margin.execute(op(GlOp::vertex_attrib_pointer, {a, 2, GL_FLOAT, 0, 0, 0x12340000, 0}));
+            }
+            auto d = op(GlOp::draw_arrays, {GL_TRIANGLE_STRIP, 0, 4});
+            d.vertex_count = 4;
+            d.attribs.push_back({tpos, 2, GL_FLOAT, 0, false, bytes(xy)});
+            d.attribs.push_back({tuv, 2, GL_FLOAT, 0, false, bytes(std::vector<float>{0, 0, 1, 0, 0, 1, 1, 1})});
+            margin.execute(d);
+        };
+        // A white 1x1 texture so the tint alone colours the first frame.
+        const std::uint32_t white = next++, picture = next++;
+        for (auto id : {white, picture}) { auto g = op(GlOp::gen_texture); g.id = id; margin.execute(g); }
+        margin.execute(op(GlOp::bind_texture, {GL_TEXTURE_2D, white}));
+        auto texel = op(GlOp::tex_image_2d, {GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE});
+        texel.data = bytes(std::vector<std::uint8_t>{255, 255, 255, 255});
+        margin.execute(texel);
+        for (auto f : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) margin.execute(op(GlOp::tex_parameter_i, {GL_TEXTURE_2D, f, GL_NEAREST}));
+        margin.execute(op(GlOp::viewport, {0, 0, 64, 32}));
+        auto blue = op(GlOp::clear_color);
+        blue.f = {0, 0, 1, 1};
+        margin.execute(blue);
+        margin.execute(op(GlOp::clear, {GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT}));
+        paint({0, 1, 0, 1});
+        quad({-1.5F, -1, -1, -1, -1.5F, 1, -1, 1});  // only past the guest's edge
+        const auto shot = margin.execute(op(GlOp::read_pixels, {0, 0, 64, 32, GL_RGBA, GL_UNSIGNED_BYTE}));
+        margin.execute(op(GlOp::swap_buffers));
+        if (frame_width == 80) check(near(at(frame, 80, 8, 16), 0, 255, 0) && near(at(frame, 80, 20, 16), 0, 0, 255), "the margin holds green, the guest blue");
+        margin.execute(op(GlOp::bind_texture, {GL_TEXTURE_2D, picture}));
+        auto upload = op(GlOp::tex_image_2d, {GL_TEXTURE_2D, 0, GL_RGBA, 64, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE});
+        upload.data = shot.bytes;
+        margin.execute(upload);
+        for (auto f : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) margin.execute(op(GlOp::tex_parameter_i, {GL_TEXTURE_2D, f, GL_NEAREST}));
+        auto black = op(GlOp::clear_color);
+        black.f = {0, 0, 0, 1};
+        margin.execute(black);
+        margin.execute(op(GlOp::clear, {GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT}));
+        paint({1, 1, 1, 1});
+        quad({-1, -1, 1, -1, -1, 1, 1, 1});
+        margin.execute(op(GlOp::swap_buffers));
+        if (frame_width == 80) {
+            check(near(at(frame, 80, 4, 16), 0, 255, 0) && near(at(frame, 80, 12, 16), 0, 255, 0), "the picture brings the margin's own pixels back");
+            check(near(at(frame, 80, 20, 16), 0, 0, 255) && near(at(frame, 80, 70, 16), 0, 0, 255), "and the guest's pixels stay");
+        }
+        margin.execute(op(GlOp::bind_texture, {GL_TEXTURE_2D, white}));
+        margin.execute(op(GlOp::clear, {GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT}));
+        paint({1, 0, 0, 1});
+        quad({-1, -1, 1, -1, -1, 1, 1, 1});
+        margin.execute(op(GlOp::swap_buffers));
+        if (frame_width == 80) check(near(at(frame, 80, 4, 16), 255, 0, 0), "another tall picture is continued from its edge");
+    }
     if (failures == 0) std::printf("gles backend ok\n");
     return failures == 0 ? 0 : 1;
 }
