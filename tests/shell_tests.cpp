@@ -25,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <iostream>
 #include <limits>
 #include <mutex>
@@ -678,6 +679,12 @@ int main() {
                 std::string a, b;
                 std::getline(in, a); std::getline(in, b);
                 check(a.ends_with(" first line") && b.ends_with(" second line"), "lines reach the file as they are written");
+                log.close();
+                log.write("after close is dropped");
+                std::ifstream again(path);
+                std::string all((std::istreambuf_iterator<char>(again)), std::istreambuf_iterator<char>());
+                check(all.find("after close") == std::string::npos && all.find("second line") != std::string::npos,
+                      "lines after close are dropped; the file keeps what it had");
             }
             check(!fs::exists(logs / "session-20200101-000000.log") && fs::exists(logs / "session-20200102-000000.log") &&
                   fs::exists(logs / "session-20200103-000000.log") && fs::exists(logs / "other.txt") && fs::exists(path),

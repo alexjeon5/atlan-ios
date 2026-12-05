@@ -412,6 +412,16 @@
     atlan::AppleAudioSink::set_duck_others(LauncherSettings.shared.duckOthers);
     [self applyLocationSource];  // the developer setting's fixed position, switched on or off or moved
     [self applyLaneWatch];
+    [self applySessionLog];
+}
+
+// With the launcher's developer setting on (off by default), every log line, unfiltered, goes to
+// Documents/logs/session-<time>.log (the newest five are kept). Switching it takes effect at once.
+- (void)applySessionLog {
+    if (LauncherSettings.shared.sessionLog)
+        _logFile.open([self.documentsPath stringByAppendingPathComponent:@"logs"].UTF8String);
+    else
+        _logFile.close();
 }
 
 // The ADAS app's package: App/ADAS.dat beside the ATLAN folder in use (in Documents, or next to a picked folder).
@@ -579,8 +589,7 @@
     [self.view insertSubview:_metalView atIndex:0];
     _metalView.frame = self.view.bounds;
     _metalView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    // Every log line of a run, unfiltered, goes to Documents/logs/session-<time>.log (the newest five are kept).
-    if (LauncherSettings.shared.sessionLog) _logFile.open([self.documentsPath stringByAppendingPathComponent:@"logs"].UTF8String);
+    [self applySessionLog];
     try {
         const auto demo = atlan::run_demo();
         [self note:[NSString stringWithFormat:@"selftest %u", demo.value]];
